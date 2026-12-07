@@ -4,6 +4,7 @@ import {
   computeLunarPhaseCorrelation,
   computeTagTriggerStats
 } from '../core/insightsAnalytics';
+import { analyzeLucidTraining } from '../core/lucidAnalytics';
 import { computeSleepDreamInsights, computeStreakSummary } from '../core/streak';
 import { DreamRecordDto, EntityDto, RealityLogDto, SENSORY_LIST, SensoryMap } from '../types/domain';
 import { MonthlyReportModal } from './MonthlyReportModal';
@@ -15,6 +16,9 @@ interface InsightsViewProps {
   entities: EntityDto[];
   realityLogs: RealityLogDto[];
   celebratedMilestones: number[];
+  pinnedSigns?: string[];
+  onTogglePinSign?: (label: string) => void;
+  onOpenLucidSettings?: () => void;
   onOpenExport: (mode: 'counselor' | 'markdown') => void;
   onToast?: (msg: string) => void;
 }
@@ -24,10 +28,15 @@ export const InsightsView: React.FC<InsightsViewProps> = ({
   entities,
   realityLogs,
   celebratedMilestones,
+  pinnedSigns = [],
+  onTogglePinSign,
+  onOpenLucidSettings,
   onOpenExport,
   onToast = () => {}
 }) => {
   const [reportOpen, setReportOpen] = useState(false);
+  const [lucidWindowDays, setLucidWindowDays] = useState<number | null>(90);
+  const [checkDoneAt, setCheckDoneAt] = useState<string | null>(null);
 
   const total = dreams.length;
   const avgLuc = total
@@ -44,6 +53,10 @@ export const InsightsView: React.FC<InsightsViewProps> = ({
   const tagTriggers = useMemo(
     () => computeTagTriggerStats(dreams, realityLogs),
     [dreams, realityLogs]
+  );
+  const lucidSummary = useMemo(
+    () => analyzeLucidTraining(dreams, entities, lucidWindowDays),
+    [dreams, entities, lucidWindowDays]
   );
 
   const maxLunarCount = Math.max(1, ...lunarStats.map(l => l.dreamCount));
@@ -345,6 +358,136 @@ export const InsightsView: React.FC<InsightsViewProps> = ({
               </div>
             )}
           </div>
+        </div>
+
+        {/* 🌀 清醒梦训练中心与 Dream Signs 梦兆雷达 */}
+        <div className="panel-box" style={{ marginTop: 14 }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap', marginBottom: 12 }}>
+            <div>
+              <div style={{ fontWeight: 700, fontSize: 14.5 }}>
+                🌀 清醒梦训练中心 · Dream Signs 梦兆雷达
+              </div>
+              <div className="muted" style={{ fontSize: 12 }}>
+                自动从高频实体、强感官与情绪中提炼“梦兆锚点”；当现实中也出现这些线索时触发清醒自检
+              </div>
+            </div>
+            <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+              <div className="segmented">
+                <button
+                  className={lucidWindowDays === 30 ? 'active' : ''}
+                  onClick={() => setLucidWindowDays(30)}
+                >
+                  近 30 天
+                </button>
+                <button
+                  className={lucidWindowDays === 90 ? 'active' : ''}
+                  onClick={() => setLucidWindowDays(90)}
+                >
+                  近 90 天
+                </button>
+                <button
+                  className={lucidWindowDays === null ? 'active' : ''}
+                  onClick={() => setLucidWindowDays(null)}
+                >
+                  全量档案
+                </button>
+              </div>
+              {onOpenLucidSettings && (
+                <button className="btn btn-sm" onClick={onOpenLucidSettings}>
+                  ⏰ 现实检验提醒设置
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div style={{ display: 'flex', gap: 14, flexWrap: 'wrap', alignItems: 'center', marginBottom: 12 }}>
+            <span className="mini-tag entity">
+              统计范围：{lucidSummary.totalDreams} 场梦
+            </span>
+            <span className="mini-tag" style={{ color: 'var(--accent-teal)' }}>
+              高清醒度占比：{lucidSummary.lucidRatePercent}% ({lucidSummary.lucidOrHighCount} 场)
+            </span>
+            <span className="mini-tag">
+              平均清醒度：{lucidSummary.avgLucidity} / 5
+            </span>
+            <button
+              className="btn btn-teal btn-sm"
+              style={{ marginLeft: 'auto' }}
+              onClick={() => {
+                setCheckDoneAt(new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
+                onToast('✓ 完成一次清醒梦现实检验！试着捏住鼻子吸气或再看一遍文字');
+              }}
+            >
+              {checkDoneAt ? `✓ 今日已完成自检 (${checkDoneAt})` : '✨ 立即做一次 10s 现实检验'}
+            </button>
+          </div>
+
+          {lucidSummary.signs.length > 0 ? (
+            <div className="lucid-sign-grid">
+              {lucidSummary.signs.slice(0, 8).map(sign => {
+                const pinned = pinnedSigns.includes(sign.label);
+                return (
+                  <div key={sign.id} className={`lucid-sign-card ${pinned ? 'pinned' : ''}`}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                      <strong style={{ fontSize: 13 }}>{sign.label}</strong>
+                      <span className="mini-tag">{sign.count} 场 · 均{sign.avgLucidity}★</span>
+                    </div>
+                    <div className="muted" style={{ fontSize: 11.5, marginTop: 4, lineHeight: 1.5 }}>
+                      {sign.realityCheckTip}
+                    </div>
+                    {onTogglePinSign && (
+                      <div style={{ marginTop: 8, display: 'flex', justifyContent: 'flex-end' }}>
+                        <button
+                          type="button"
+                          className={`btn btn-sm ${pinned ? 'btn-teal' : ''}`}
+                          onClick={() => onTogglePinSign(sign.label)}
+                        >
+                          {pinned ? '📌 已设为检验锚点' : '📌 钉选为检验锚点'}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          ) : (
+            <div className="muted" style={{ fontSize: 12 }}>
+              继续记录并关联人物/地点/意象后，系统会自动汇总高频梦兆。
+            </div>
+          )}
+
+          {lucidSummary.trend.length > 0 && (
+            <div style={{ marginTop: 12 }}>
+              <div className="muted" style={{ fontSize: 11.5, marginBottom: 6 }}>
+                按周清醒度演化趋势（最近 {lucidSummary.trend.slice(-8).length} 周）
+              </div>
+              <div style={{ display: 'flex', gap: 8, alignItems: 'flex-end', height: 64 }}>
+                {lucidSummary.trend.slice(-8).map(pt => (
+                  <div
+                    key={pt.label}
+                    style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 4 }}
+                    title={`${pt.label}周：${pt.totalCount}场梦 · 清醒${pt.lucidCount}场 · 平均${pt.avgLucidity}/5`}
+                  >
+                    <div
+                      style={{
+                        width: '100%',
+                        maxWidth: 36,
+                        height: `${Math.max(10, Math.round((pt.avgLucidity / 5) * 44))}px`,
+                        borderRadius: '6px 6px 2px 2px',
+                        background:
+                          pt.lucidCount > 0
+                            ? 'linear-gradient(180deg, var(--accent-teal), var(--accent-primary))'
+                            : 'rgba(148, 163, 184, 0.28)'
+                      }}
+                    />
+                    <span className="muted" style={{ fontSize: 10 }}>
+                      {pt.label}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       </div>
 

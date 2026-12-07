@@ -212,6 +212,40 @@ pub fn run_migrations(conn: &Connection, sqlite_vec_loaded: bool) -> AppResult<b
         )?;
     }
 
+    if current_version < 8 {
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS dream_media (
+                id            TEXT PRIMARY KEY,
+                dream_id      TEXT NOT NULL REFERENCES dreams(id) ON DELETE CASCADE,
+                kind          TEXT NOT NULL,
+                panel_no      INTEGER,
+                prompt        TEXT NOT NULL DEFAULT '',
+                rel_path      TEXT NOT NULL,
+                provider_name TEXT NOT NULL DEFAULT '',
+                model_name    TEXT NOT NULL DEFAULT '',
+                created_at    TEXT NOT NULL
+             );
+             CREATE INDEX IF NOT EXISTS idx_dream_media_dream
+                ON dream_media(dream_id, created_at DESC);
+
+             CREATE TABLE IF NOT EXISTS series_bible_entries (
+                id               TEXT PRIMARY KEY,
+                series_id        TEXT NOT NULL REFERENCES dream_series(id) ON DELETE CASCADE,
+                category         TEXT NOT NULL,
+                title            TEXT NOT NULL,
+                content          TEXT NOT NULL DEFAULT '',
+                status           TEXT NOT NULL DEFAULT 'open',
+                linked_dream_ids TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(linked_dream_ids)),
+                created_at       TEXT NOT NULL,
+                updated_at       TEXT NOT NULL
+             );
+             CREATE INDEX IF NOT EXISTS idx_series_bible_series
+                ON series_bible_entries(series_id, updated_at DESC);
+
+             PRAGMA user_version = 8;",
+        )?;
+    }
+
     let mut vec_ready = false;
     if sqlite_vec_loaded {
         if conn.execute_batch(SCHEMA_VEC).is_ok() {

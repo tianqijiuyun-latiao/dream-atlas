@@ -22,6 +22,7 @@ import {
   AiSaveConfigInput,
   DreamRecordDto,
   EntityType,
+  LucidPrefsDto,
   ProbeModelsInput,
   ProviderModelItemDto,
   ProviderTestResultDto,
@@ -99,6 +100,10 @@ interface VaultStoreState {
   updateProgress: UpdateProgressEvent | null;
   updateStaged: UpdateDownloadResultDto | null;
   updateError: string | null;
+
+  lanDropOpen: boolean;
+  storyBibleSeriesId: string | null;
+  lucidPrefs: LucidPrefsDto;
 
   initApp: () => Promise<() => void>;
   refreshVault: () => Promise<void>;
@@ -232,10 +237,52 @@ interface VaultStoreState {
   downloadLatestUpdate: () => Promise<void>;
   cancelUpdateDownload: () => Promise<void>;
   applyDownloadedUpdate: () => Promise<void>;
+  skipLatestUpdateVersion: () => Promise<void>;
+
+  setLanDropOpen: (open: boolean) => void;
+  setStoryBibleSeriesId: (seriesId: string | null) => void;
+  saveLucidPrefs: (prefs: LucidPrefsDto) => void;
+  togglePinnedDreamSign: (label: string) => void;
 }
 
 const pendingSaveTimers = new Map<string, number>();
 const pendingSavePayloads = new Map<string, { dream: DreamRecordDto; syncEntities: boolean }>();
+
+const LUCID_PREFS_KEY = 'dream_atlas_lucid_prefs_v1';
+const DEFAULT_LUCID_PREFS: LucidPrefsDto = {
+  enabled: false,
+  intervalMinutes: 90,
+  startHour: 9,
+  endHour: 22,
+  pinnedSigns: []
+};
+
+function loadLucidPrefsLocal(): LucidPrefsDto {
+  if (typeof window === 'undefined') return DEFAULT_LUCID_PREFS;
+  try {
+    const raw = window.localStorage.getItem(LUCID_PREFS_KEY);
+    if (!raw) return DEFAULT_LUCID_PREFS;
+    const parsed = JSON.parse(raw) as Partial<LucidPrefsDto>;
+    return {
+      enabled: Boolean(parsed.enabled),
+      intervalMinutes: typeof parsed.intervalMinutes === 'number' && parsed.intervalMinutes >= 15 ? parsed.intervalMinutes : 90,
+      startHour: typeof parsed.startHour === 'number' ? parsed.startHour : 9,
+      endHour: typeof parsed.endHour === 'number' ? parsed.endHour : 22,
+      pinnedSigns: Array.isArray(parsed.pinnedSigns) ? parsed.pinnedSigns : []
+    };
+  } catch {
+    return DEFAULT_LUCID_PREFS;
+  }
+}
+
+function saveLucidPrefsLocal(prefs: LucidPrefsDto) {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(LUCID_PREFS_KEY, JSON.stringify(prefs));
+  } catch {
+    // ignore storage quota errors
+  }
+}
 
 function applyThemeAttr(theme: ThemeId) {
   if (typeof document !== 'undefined') {
@@ -282,6 +329,10 @@ export const useVaultStore = create<VaultStoreState>((set, get) => ({
   updateProgress: null,
   updateStaged: null,
   updateError: null,
+
+  lanDropOpen: false,
+  storyBibleSeriesId: null,
+  lucidPrefs: loadLucidPrefsLocal(),
 
   toast: (msg: string) => {
     const id = Date.now() + Math.random();
@@ -354,10 +405,34 @@ export const useVaultStore = create<VaultStoreState>((set, get) => ({
       }
     }
 
+    let lastRealityCheckAt = Date.now();
+    const lucidCheckTimer = window.setInterval(() => {
+      const prefs = get().lucidPrefs;
+      if (!prefs.enabled) return;
+      const now = new Date();
+      const hour = now.getHours();
+      const inWindow =
+        prefs.startHour <= prefs.endHour
+          ? hour >= prefs.startHour && hour <= prefs.endHour
+          : hour >= prefs.startHour || hour <= prefs.endHour;
+      if (!inWindow) return;
+      const elapsedMin = (Date.now() - lastRealityCheckAt) / 60000;
+      if (elapsedMin >= Math.max(15, prefs.intervalMinutes)) {
+        lastRealityCheckAt = Date.now();
+        const pinned = prefs.pinnedSigns[0];
+        get().toast(
+          pinned
+            ? `🌀 现实检验提醒（关注梦兆：${pinned}）：环顾四周、数一数手指并确认当前是否在做梦`
+            : '🌀 现实检验提醒：看看双手、重读一次文字，确认此刻是否处于梦境'
+        );
+      }
+    }, 60_000);
+
     return () => {
       if (autoUpdateTimer !== null) {
         window.clearTimeout(autoUpdateTimer);
       }
+      window.clearInterval(lucidCheckTimer);
       unlisteners.forEach(fn => fn());
     };
   },
@@ -1807,7 +1882,7 @@ export const useVaultStore = create<VaultStoreState>((set, get) => ({
   checkForUpdates: async (silent = false, overrideChannel) => {
     if (get().updateChecking) return;
     set({ updateChecking: true, updateError: null });
-    const res = await bridge.checkForUpdates(overrideChannel);
+    const res = await bridge.checkForUpdates(overrideChannel, silent);
     if (res.ok && res.data) {
       set({
         updateChecking: false,
@@ -1895,5 +1970,43 @@ export const useVaultStore = create<VaultStoreState>((set, get) => ({
       set({ updateError: msg });
       get().toast(msg);
     }
+  },
+
+  skipLatestUpdateVersion: async () => {
+    const ver = get().updateCheck?.latestVersion;
+    if (!ver) return;
+    await bridge.skipUpdateVersion(ver);
+    set(s => ({
+      updateModalOpen: false,
+      updateCheck: s.updateCheck ? { ...s.updateCheck, hasUpdate: false } : null
+    }));
+    get().toast(`已跳过版本 ${ver} 的提醒（可在设置中手动检查升级）`);
+  },
+
+  setLanDropOpen: open => {
+    set({ lanDropOpen: open });
+  },
+
+  setStoryBibleSeriesId: seriesId => {
+    set({ storyBibleSeriesId: seriesId });
+  },
+
+  saveLucidPrefs: prefs => {
+    saveLucidPrefsLocal(prefs);
+    set({ lucidPrefs: prefs });
+  },
+
+  togglePinnedDreamSign: label => {
+    const clean = label.trim();
+    if (!clean) return;
+    const prev = get().lucidPrefs;
+    const exists = prev.pinnedSigns.includes(clean);
+    const nextSigns = exists
+      ? prev.pinnedSigns.filter(s => s !== clean)
+      : [clean, ...prev.pinnedSigns].slice(0, 6);
+    const nextPrefs = { ...prev, pinnedSigns: nextSigns };
+    saveLucidPrefsLocal(nextPrefs);
+    set({ lucidPrefs: nextPrefs });
+    get().toast(exists ? `已取消钉选梦兆「${clean}」` : `已钉选「${clean}」为清醒梦现实检验锚点`);
   }
 }));

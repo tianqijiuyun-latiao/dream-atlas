@@ -635,3 +635,93 @@ pub struct UpdateProgressEvent {
     pub total_bytes: Option<u64>,
     pub percent: u8,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupSnapshotInfoDto {
+    pub file_name: String,
+    pub path: String,
+    pub size_bytes: u64,
+    pub created_at: String,
+    pub kind: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WebDavConfigDto {
+    pub enabled: bool,
+    pub endpoint: String,
+    pub username: String,
+    pub remote_path: String,
+    pub has_password: bool,
+    pub has_passphrase: bool,
+    pub last_sync_at: Option<String>,
+    pub last_sync_status: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WebDavSyncResultDto {
+    pub ok: bool,
+    pub direction: String,
+    pub message: String,
+    pub synced_at: String,
+    pub remote_size_bytes: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DesktopPrefsDto {
+    pub close_to_tray: bool,
+    pub zen_hotkey: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LanDropStatusDto {
+    pub running: bool,
+    pub url: String,
+    pub pin: String,
+    pub port: u16,
+    pub received_count: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DreamMediaDto {
+    pub id: String,
+    pub dream_id: String,
+    pub kind: String,
+    pub panel_no: Option<i64>,
+    pub prompt: String,
+    pub rel_path: String,
+    pub provider_name: String,
+    pub model_name: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SeriesBibleEntryDto {
+    pub id: String,
+    pub series_id: String,
+    pub category: String,
+    pub title: String,
+    pub content: String,
+    pub status: String,
+    pub linked_dream_ids: Vec<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SeriesBibleUpsertInput {
+    pub id: Option<String>,
+    pub series_id: String,
+    pub category: String,
+    pub title: String,
+    pub content: String,
+    pub status: String,
+    pub linked_dream_ids: Vec<String>,
+}

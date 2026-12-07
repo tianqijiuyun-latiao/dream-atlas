@@ -1,12 +1,14 @@
 use crate::db::Database;
-use crate::error::{envelope_from_result, IpcEnvelope};
+use crate::error::{envelope_from_result, AppError, IpcEnvelope};
 use crate::models::*;
 use crate::services::{
-    agent_service, ai_adapter, audio_service, inbox_watcher::InboxWatcherManager,
+    agent_service, ai_adapter, audio_service, backup_sync_service, epub_service,
+    inbox_watcher::InboxWatcherManager, lan_drop_service::LanDropManager, media_service,
     runtime_manager, security, updater_service, vault_service,
 };
 use serde::Serialize;
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc, Mutex,
@@ -16,6 +18,8 @@ use tauri::{AppHandle, Emitter, State};
 pub struct AppState {
     pub db: Arc<Database>,
     pub watcher: Arc<InboxWatcherManager>,
+    pub lan_drop: Arc<LanDropManager>,
+    pub quitting: Arc<AtomicBool>,
     pub agent_cancels: Mutex<HashMap<String, Arc<AtomicBool>>>,
     pub runtime_cancels: Mutex<HashMap<String, Arc<AtomicBool>>>,
 }
@@ -829,9 +833,21 @@ pub fn cmd_update_save_config(
 pub async fn cmd_update_check(
     state: State<'_, AppState>,
     channel: Option<String>,
+    respect_skip: Option<bool>,
 ) -> Result<IpcEnvelope<UpdateCheckResultDto>, ()> {
     Ok(envelope_from_result(
-        updater_service::check_for_updates(&state.db, channel).await,
+        updater_service::check_for_updates(&state.db, channel, respect_skip.unwrap_or(false)).await,
+    ))
+}
+
+#[tauri::command]
+pub fn cmd_update_skip_version(
+    state: State<'_, AppState>,
+    version: Option<String>,
+) -> IpcEnvelope<Option<String>> {
+    envelope_from_result(updater_service::skip_update_version(
+        &state.db,
+        version.as_deref(),
     ))
 }
 
@@ -871,10 +887,244 @@ pub fn cmd_update_apply_and_restart(
     staged_path: String,
     asset_kind: String,
 ) -> IpcEnvelope<()> {
+    state.quitting.store(true, Ordering::Relaxed);
     envelope_from_result(updater_service::apply_downloaded_update(
         &app,
         &state.db,
         &staged_path,
         &asset_kind,
+    ))
+}
+
+#[tauri::command]
+pub fn cmd_vault_list_backups(state: State<'_, AppState>) -> IpcEnvelope<Vec<BackupSnapshotInfoDto>> {
+    envelope_from_result(state.db.list_backups())
+}
+
+#[tauri::command]
+pub fn cmd_vault_restore_backup(
+    state: State<'_, AppState>,
+    snapshot_path: String,
+) -> IpcEnvelope<String> {
+    envelope_from_result(state.db.restore_from_snapshot(Path::new(snapshot_path.trim())))
+}
+
+#[tauri::command]
+pub fn cmd_webdav_get_config(state: State<'_, AppState>) -> IpcEnvelope<WebDavConfigDto> {
+    envelope_from_result(backup_sync_service::get_webdav_config(&state.db))
+}
+
+#[tauri::command]
+pub fn cmd_webdav_save_config(
+    state: State<'_, AppState>,
+    enabled: bool,
+    endpoint: String,
+    username: String,
+    remote_path: String,
+    password: Option<String>,
+    passphrase: Option<String>,
+) -> IpcEnvelope<WebDavConfigDto> {
+    envelope_from_result(backup_sync_service::save_webdav_config(
+        &state.db,
+        enabled,
+        &endpoint,
+        &username,
+        &remote_path,
+        password.as_deref(),
+        passphrase.as_deref(),
+    ))
+}
+
+#[tauri::command]
+pub async fn cmd_webdav_test(state: State<'_, AppState>) -> Result<IpcEnvelope<String>, ()> {
+    Ok(envelope_from_result(
+        backup_sync_service::test_webdav_connection(&state.db).await,
+    ))
+}
+
+#[tauri::command]
+pub async fn cmd_webdav_push(
+    state: State<'_, AppState>,
+    passphrase: Option<String>,
+) -> Result<IpcEnvelope<WebDavSyncResultDto>, ()> {
+    Ok(envelope_from_result(
+        backup_sync_service::push_encrypted_to_webdav(&state.db, passphrase.as_deref()).await,
+    ))
+}
+
+#[tauri::command]
+pub async fn cmd_webdav_pull(
+    state: State<'_, AppState>,
+    passphrase: Option<String>,
+) -> Result<IpcEnvelope<WebDavSyncResultDto>, ()> {
+    Ok(envelope_from_result(
+        backup_sync_service::pull_encrypted_from_webdav(&state.db, passphrase.as_deref()).await,
+    ))
+}
+
+#[tauri::command]
+pub fn cmd_desktop_get_prefs(state: State<'_, AppState>) -> IpcEnvelope<DesktopPrefsDto> {
+    let res = state.db.with_conn(|conn| {
+        let close_to_tray = vault_service::get_setting(conn, "close_to_tray")?
+            .is_some_and(|v| v.trim() == "1" || v.trim() == "true");
+        let zen_hotkey = vault_service::get_setting(conn, "zen_hotkey")?
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "Alt+Shift+D".to_string());
+        Ok(DesktopPrefsDto {
+            close_to_tray,
+            zen_hotkey,
+        })
+    });
+    envelope_from_result(res)
+}
+
+#[tauri::command]
+pub fn cmd_desktop_save_prefs(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    close_to_tray: bool,
+    zen_hotkey: String,
+) -> IpcEnvelope<DesktopPrefsDto> {
+    let normalized = match crate::register_zen_hotkey(&app, &zen_hotkey) {
+        Ok(s) => s,
+        Err(e) => return envelope_from_result(Err(AppError::Validation(e))),
+    };
+    let db_res = state.db.with_tx(|tx| {
+        vault_service::set_setting(tx, "close_to_tray", if close_to_tray { "1" } else { "0" })?;
+        vault_service::set_setting(tx, "zen_hotkey", &normalized)?;
+        Ok(DesktopPrefsDto {
+            close_to_tray,
+            zen_hotkey: normalized,
+        })
+    });
+    envelope_from_result(db_res)
+}
+
+#[tauri::command]
+pub fn cmd_lan_drop_status(state: State<'_, AppState>) -> IpcEnvelope<LanDropStatusDto> {
+    envelope_from_result(Ok(state.lan_drop.status()))
+}
+
+#[tauri::command]
+pub async fn cmd_lan_drop_start(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<IpcEnvelope<LanDropStatusDto>, ()> {
+    Ok(envelope_from_result(
+        state
+            .lan_drop
+            .start(Some(app), Arc::clone(&state.db))
+            .await,
+    ))
+}
+
+#[tauri::command]
+pub fn cmd_lan_drop_stop(state: State<'_, AppState>) -> IpcEnvelope<LanDropStatusDto> {
+    envelope_from_result(Ok(state.lan_drop.stop()))
+}
+
+#[tauri::command]
+pub fn cmd_media_list(
+    state: State<'_, AppState>,
+    dream_id: String,
+) -> IpcEnvelope<Vec<DreamMediaDto>> {
+    envelope_from_result(media_service::list_dream_media(&state.db, &dream_id))
+}
+
+#[tauri::command]
+pub async fn cmd_media_generate(
+    state: State<'_, AppState>,
+    dream_id: String,
+    kind: String,
+    panel_no: Option<i64>,
+    prompt: String,
+    image_model: Option<String>,
+) -> Result<IpcEnvelope<DreamMediaDto>, ()> {
+    Ok(envelope_from_result(
+        media_service::generate_dream_image(
+            &state.db,
+            &dream_id,
+            &kind,
+            panel_no,
+            &prompt,
+            image_model,
+        )
+        .await,
+    ))
+}
+
+#[tauri::command]
+pub fn cmd_media_read_data_url(
+    state: State<'_, AppState>,
+    rel_path: String,
+) -> IpcEnvelope<String> {
+    envelope_from_result(media_service::read_media_data_url(&state.db, &rel_path))
+}
+
+#[tauri::command]
+pub fn cmd_media_delete(state: State<'_, AppState>, media_id: String) -> IpcEnvelope<()> {
+    envelope_from_result(media_service::delete_dream_media(&state.db, &media_id))
+}
+
+#[tauri::command]
+pub fn cmd_series_bible_list(
+    state: State<'_, AppState>,
+    series_id: String,
+) -> IpcEnvelope<Vec<SeriesBibleEntryDto>> {
+    envelope_from_result(epub_service::list_series_bible_entries(
+        &state.db,
+        &series_id,
+    ))
+}
+
+#[tauri::command]
+pub fn cmd_series_bible_upsert(
+    state: State<'_, AppState>,
+    input: SeriesBibleUpsertInput,
+) -> IpcEnvelope<SeriesBibleEntryDto> {
+    envelope_from_result(epub_service::upsert_series_bible_entry(&state.db, input))
+}
+
+#[tauri::command]
+pub fn cmd_series_bible_delete(
+    state: State<'_, AppState>,
+    entry_id: String,
+) -> IpcEnvelope<()> {
+    envelope_from_result(epub_service::delete_series_bible_entry(
+        &state.db,
+        &entry_id,
+    ))
+}
+
+#[tauri::command]
+pub fn cmd_series_export_epub(
+    state: State<'_, AppState>,
+    series_id: String,
+    file_path: String,
+) -> IpcEnvelope<usize> {
+    envelope_from_result(epub_service::export_series_epub_to_file(
+        &state.db,
+        &series_id,
+        &file_path,
+    ))
+}
+
+#[tauri::command]
+pub fn cmd_series_export_book_html(
+    state: State<'_, AppState>,
+    series_id: String,
+    file_path: String,
+) -> IpcEnvelope<usize> {
+    envelope_from_result(epub_service::export_series_book_html_to_file(
+        &state.db,
+        &series_id,
+        &file_path,
+    ))
+}
+
+#[tauri::command]
+pub async fn cmd_agent_fetch_skill_url(url: String) -> Result<IpcEnvelope<String>, ()> {
+    Ok(envelope_from_result(
+        agent_service::fetch_skill_markdown_from_url(&url).await,
     ))
 }

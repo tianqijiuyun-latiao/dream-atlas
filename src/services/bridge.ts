@@ -23,8 +23,11 @@ import {
   AtlasNodePosDto,
   AudioTranscribeResultDto,
   BackupResultDto,
+  BackupSnapshotInfoDto,
   DREAM_TYPES,
   DesensitizeRuleDto,
+  DesktopPrefsDto,
+  DreamMediaDto,
   DreamRecordDto,
   DreamRelationDto,
   DreamSeriesDto,
@@ -34,12 +37,15 @@ import {
   EntityType,
   ImportSummaryDto,
   IpcEnvelope,
+  LanDropStatusDto,
   ProbeModelsInput,
   ProviderModelItemDto,
   ProviderTestResultDto,
   RealityLogDto,
   RuntimeStatusDto,
   SearchResultDto,
+  SeriesBibleEntryDto,
+  SeriesBibleUpsertInput,
   SimilarDreamDto,
   SquareCommentDto,
   SquarePostDto,
@@ -55,6 +61,8 @@ import {
   VaultState,
   VaultStatusDto,
   VectorIndexStatusDto,
+  WebDavConfigDto,
+  WebDavSyncResultDto,
   WhisperConfigDto,
   getDreamDisplayTitle,
   getSensoryMeta
@@ -958,7 +966,10 @@ export const bridge = {
     return tauriInvoke<UpdateConfigDto>('cmd_update_save_config', { channel, autoCheck });
   },
 
-  checkForUpdates(channel?: UpdateChannel): Promise<IpcEnvelope<UpdateCheckResultDto>> {
+  checkForUpdates(
+    channel?: UpdateChannel,
+    respectSkip = false
+  ): Promise<IpcEnvelope<UpdateCheckResultDto>> {
     if (!isTauriRuntime()) {
       return Promise.resolve({
         ok: false,
@@ -970,8 +981,16 @@ export const bridge = {
       });
     }
     return tauriInvoke<UpdateCheckResultDto>('cmd_update_check', {
-      channel: channel ?? null
+      channel: channel ?? null,
+      respectSkip
     });
+  },
+
+  skipUpdateVersion(version: string | null): Promise<IpcEnvelope<string | null>> {
+    if (!isTauriRuntime()) {
+      return Promise.resolve({ ok: true, data: version });
+    }
+    return tauriInvoke<string | null>('cmd_update_skip_version', { version });
   },
 
   downloadUpdate(asset: UpdateAssetDto): Promise<IpcEnvelope<UpdateDownloadResultDto>> {
@@ -1007,6 +1026,282 @@ export const bridge = {
       });
     }
     return tauriInvoke<void>('cmd_update_apply_and_restart', { stagedPath, assetKind });
+  },
+
+  listBackups(): Promise<IpcEnvelope<BackupSnapshotInfoDto[]>> {
+    if (!isTauriRuntime()) {
+      return Promise.resolve({ ok: true, data: [] });
+    }
+    return tauriInvoke<BackupSnapshotInfoDto[]>('cmd_vault_list_backups');
+  },
+
+  restoreBackupSnapshot(snapshotPath: string): Promise<IpcEnvelope<string>> {
+    if (!isTauriRuntime()) {
+      return Promise.resolve({
+        ok: false,
+        error: { code: 'VALIDATION', message: '浏览器预览模式不支持恢复本地 .db 快照', recoverable: true }
+      });
+    }
+    return tauriInvoke<string>('cmd_vault_restore_backup', { snapshotPath });
+  },
+
+  getWebDavConfig(): Promise<IpcEnvelope<WebDavConfigDto>> {
+    if (!isTauriRuntime()) {
+      return Promise.resolve({
+        ok: true,
+        data: {
+          enabled: false,
+          endpoint: '',
+          username: '',
+          remotePath: '/DreamAtlas/dream-atlas-vault.daenc',
+          hasPassword: false,
+          hasPassphrase: false,
+          lastSyncAt: null,
+          lastSyncStatus: null
+        }
+      });
+    }
+    return tauriInvoke<WebDavConfigDto>('cmd_webdav_get_config');
+  },
+
+  saveWebDavConfig(input: {
+    enabled: boolean;
+    endpoint: string;
+    username: string;
+    remotePath: string;
+    password?: string;
+    passphrase?: string;
+  }): Promise<IpcEnvelope<WebDavConfigDto>> {
+    if (!isTauriRuntime()) {
+      return bridge.getWebDavConfig();
+    }
+    return tauriInvoke<WebDavConfigDto>('cmd_webdav_save_config', {
+      enabled: input.enabled,
+      endpoint: input.endpoint,
+      username: input.username,
+      remotePath: input.remotePath,
+      password: input.password ?? null,
+      passphrase: input.passphrase ?? null
+    });
+  },
+
+  testWebDavConnection(): Promise<IpcEnvelope<string>> {
+    if (!isTauriRuntime()) {
+      return Promise.resolve({
+        ok: false,
+        error: { code: 'VALIDATION', message: '请在桌面端测试 WebDAV 连接', recoverable: true }
+      });
+    }
+    return tauriInvoke<string>('cmd_webdav_test');
+  },
+
+  pushWebDavSync(passphrase?: string): Promise<IpcEnvelope<WebDavSyncResultDto>> {
+    if (!isTauriRuntime()) {
+      return Promise.resolve({
+        ok: false,
+        error: { code: 'VALIDATION', message: '请在桌面端使用端到端加密同步', recoverable: true }
+      });
+    }
+    return tauriInvoke<WebDavSyncResultDto>('cmd_webdav_push', {
+      passphrase: passphrase ?? null
+    });
+  },
+
+  pullWebDavSync(passphrase?: string): Promise<IpcEnvelope<WebDavSyncResultDto>> {
+    if (!isTauriRuntime()) {
+      return Promise.resolve({
+        ok: false,
+        error: { code: 'VALIDATION', message: '请在桌面端使用端到端加密同步', recoverable: true }
+      });
+    }
+    return tauriInvoke<WebDavSyncResultDto>('cmd_webdav_pull', {
+      passphrase: passphrase ?? null
+    });
+  },
+
+  getDesktopPrefs(): Promise<IpcEnvelope<DesktopPrefsDto>> {
+    if (!isTauriRuntime()) {
+      return Promise.resolve({
+        ok: true,
+        data: { closeToTray: false, zenHotkey: 'Alt+Shift+D' }
+      });
+    }
+    return tauriInvoke<DesktopPrefsDto>('cmd_desktop_get_prefs');
+  },
+
+  saveDesktopPrefs(closeToTray: boolean, zenHotkey: string): Promise<IpcEnvelope<DesktopPrefsDto>> {
+    if (!isTauriRuntime()) {
+      return Promise.resolve({ ok: true, data: { closeToTray, zenHotkey } });
+    }
+    return tauriInvoke<DesktopPrefsDto>('cmd_desktop_save_prefs', { closeToTray, zenHotkey });
+  },
+
+  getLanDropStatus(): Promise<IpcEnvelope<LanDropStatusDto>> {
+    if (!isTauriRuntime()) {
+      return Promise.resolve({
+        ok: true,
+        data: {
+          running: false,
+          url: 'http://192.168.1.100:54321/?pin=482910',
+          pin: '482910',
+          port: 0,
+          receivedCount: 0
+        }
+      });
+    }
+    return tauriInvoke<LanDropStatusDto>('cmd_lan_drop_status');
+  },
+
+  startLanDrop(): Promise<IpcEnvelope<LanDropStatusDto>> {
+    if (!isTauriRuntime()) {
+      return Promise.resolve({
+        ok: true,
+        data: {
+          running: true,
+          url: 'http://192.168.1.100:54321/?pin=482910',
+          pin: '482910',
+          port: 54321,
+          receivedCount: 0
+        }
+      });
+    }
+    return tauriInvoke<LanDropStatusDto>('cmd_lan_drop_start');
+  },
+
+  stopLanDrop(): Promise<IpcEnvelope<LanDropStatusDto>> {
+    if (!isTauriRuntime()) {
+      return bridge.getLanDropStatus();
+    }
+    return tauriInvoke<LanDropStatusDto>('cmd_lan_drop_stop');
+  },
+
+  listDreamMedia(dreamId: string): Promise<IpcEnvelope<DreamMediaDto[]>> {
+    if (!isTauriRuntime()) {
+      const raw = window.localStorage.getItem(`dream_atlas_media_${dreamId}`);
+      if (!raw) return Promise.resolve({ ok: true, data: [] });
+      try {
+        return Promise.resolve({ ok: true, data: JSON.parse(raw) as DreamMediaDto[] });
+      } catch {
+        return Promise.resolve({ ok: true, data: [] });
+      }
+    }
+    return tauriInvoke<DreamMediaDto[]>('cmd_media_list', { dreamId });
+  },
+
+  generateDreamMedia(input: {
+    dreamId: string;
+    kind: 'cover' | 'storyboard';
+    panelNo?: number | null;
+    prompt: string;
+    imageModel?: string;
+  }): Promise<IpcEnvelope<DreamMediaDto>> {
+    if (!isTauriRuntime()) {
+      return Promise.resolve({
+        ok: false,
+        error: { code: 'ERR_AI_DISABLED', message: '浏览器预览模式不支持调用本地视觉生图接口', recoverable: true }
+      });
+    }
+    return tauriInvoke<DreamMediaDto>('cmd_media_generate', {
+      dreamId: input.dreamId,
+      kind: input.kind,
+      panelNo: input.panelNo ?? null,
+      prompt: input.prompt,
+      imageModel: input.imageModel ?? null
+    });
+  },
+
+  readMediaDataUrl(relPath: string): Promise<IpcEnvelope<string>> {
+    if (!isTauriRuntime()) {
+      return Promise.resolve({ ok: true, data: '' });
+    }
+    return tauriInvoke<string>('cmd_media_read_data_url', { relPath });
+  },
+
+  deleteDreamMedia(mediaId: string): Promise<IpcEnvelope<void>> {
+    if (!isTauriRuntime()) {
+      return Promise.resolve({ ok: true });
+    }
+    return tauriInvoke<void>('cmd_media_delete', { mediaId });
+  },
+
+  listSeriesBibleEntries(seriesId: string): Promise<IpcEnvelope<SeriesBibleEntryDto[]>> {
+    if (!isTauriRuntime()) {
+      const raw = window.localStorage.getItem(`dream_atlas_bible_${seriesId}`);
+      if (!raw) return Promise.resolve({ ok: true, data: [] });
+      try {
+        return Promise.resolve({ ok: true, data: JSON.parse(raw) as SeriesBibleEntryDto[] });
+      } catch {
+        return Promise.resolve({ ok: true, data: [] });
+      }
+    }
+    return tauriInvoke<SeriesBibleEntryDto[]>('cmd_series_bible_list', { seriesId });
+  },
+
+  upsertSeriesBibleEntry(input: SeriesBibleUpsertInput): Promise<IpcEnvelope<SeriesBibleEntryDto>> {
+    if (!isTauriRuntime()) {
+      const now = new Date().toISOString();
+      const entry: SeriesBibleEntryDto = {
+        id: input.id || `sb_${Date.now()}`,
+        seriesId: input.seriesId,
+        category: input.category,
+        title: input.title,
+        content: input.content,
+        status: input.status,
+        linkedDreamIds: input.linkedDreamIds,
+        createdAt: now,
+        updatedAt: now
+      };
+      const raw = window.localStorage.getItem(`dream_atlas_bible_${input.seriesId}`);
+      const list = raw ? (JSON.parse(raw) as SeriesBibleEntryDto[]) : [];
+      const next = [entry, ...list.filter(x => x.id !== entry.id)];
+      window.localStorage.setItem(`dream_atlas_bible_${input.seriesId}`, JSON.stringify(next));
+      return Promise.resolve({ ok: true, data: entry });
+    }
+    return tauriInvoke<SeriesBibleEntryDto>('cmd_series_bible_upsert', { input });
+  },
+
+  deleteSeriesBibleEntry(entryId: string, seriesId?: string): Promise<IpcEnvelope<void>> {
+    if (!isTauriRuntime()) {
+      if (seriesId) {
+        const raw = window.localStorage.getItem(`dream_atlas_bible_${seriesId}`);
+        if (raw) {
+          const next = (JSON.parse(raw) as SeriesBibleEntryDto[]).filter(x => x.id !== entryId);
+          window.localStorage.setItem(`dream_atlas_bible_${seriesId}`, JSON.stringify(next));
+        }
+      }
+      return Promise.resolve({ ok: true });
+    }
+    return tauriInvoke<void>('cmd_series_bible_delete', { entryId });
+  },
+
+  exportSeriesEpub(seriesId: string, filePath: string): Promise<IpcEnvelope<number>> {
+    if (!isTauriRuntime()) {
+      return Promise.resolve({
+        ok: false,
+        error: { code: 'VALIDATION', message: '请在桌面端导出 .epub 电子书文件', recoverable: true }
+      });
+    }
+    return tauriInvoke<number>('cmd_series_export_epub', { seriesId, filePath });
+  },
+
+  exportSeriesBookHtml(seriesId: string, filePath: string): Promise<IpcEnvelope<number>> {
+    if (!isTauriRuntime()) {
+      return Promise.resolve({
+        ok: false,
+        error: { code: 'VALIDATION', message: '请在桌面端导出打印版设定集 HTML', recoverable: true }
+      });
+    }
+    return tauriInvoke<number>('cmd_series_export_book_html', { seriesId, filePath });
+  },
+
+  fetchSkillMarkdownUrl(url: string): Promise<IpcEnvelope<string>> {
+    if (!isTauriRuntime()) {
+      return Promise.resolve({
+        ok: false,
+        error: { code: 'VALIDATION', message: '浏览器预览模式受 CORS 限制，请在桌面端使用 GitHub 链接直导。', recoverable: true }
+      });
+    }
+    return tauriInvoke<string>('cmd_agent_fetch_skill_url', { url });
   },
 
   updateEntity(

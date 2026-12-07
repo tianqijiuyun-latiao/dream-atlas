@@ -22,6 +22,7 @@ interface UpdateModalProps {
   onStartDownload: () => void;
   onCancelDownload: () => void;
   onApplyAndRestart: () => void;
+  onSkipVersion?: (version: string) => void;
 }
 
 export const UpdateModal: React.FC<UpdateModalProps> = ({
@@ -37,7 +38,8 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
   onRecheck,
   onStartDownload,
   onCancelDownload,
-  onApplyAndRestart
+  onApplyAndRestart,
+  onSkipVersion
 }) => {
   if (!open) return null;
 
@@ -230,6 +232,15 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
               </>
             ) : (
               <>
+                {checkResult?.hasUpdate && checkResult.latestVersion && onSkipVersion && (
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    onClick={() => onSkipVersion(checkResult.latestVersion)}
+                  >
+                    ⏭ 跳过此版本
+                  </button>
+                )}
                 <button type="button" className="btn btn-sm" onClick={onClose}>
                   关闭
                 </button>

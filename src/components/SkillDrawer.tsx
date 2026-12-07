@@ -1,5 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { parseSkillMarkdown, serializeSkillToMarkdown } from '../core/skillMarkdown';
+import { CURATED_SKILL_TEMPLATES } from '../core/skillTemplates';
+import { bridge } from '../services/bridge';
 import { AgentSkillDto, AgentSkillSaveInput } from '../types/domain';
 
 interface SkillDrawerProps {
@@ -25,7 +27,7 @@ export const SkillDrawer: React.FC<SkillDrawerProps> = ({
   onDuplicate,
   onToast
 }) => {
-  const [tab, setTab] = useState<'visual' | 'markdown'>('visual');
+  const [tab, setTab] = useState<'visual' | 'markdown' | 'templates'>('visual');
   const [name, setName] = useState('');
   const [slug, setSlug] = useState('');
   const [icon, setIcon] = useState('🧩');
@@ -39,6 +41,8 @@ export const SkillDrawer: React.FC<SkillDrawerProps> = ({
   const [mdSource, setMdSource] = useState('');
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [importUrl, setImportUrl] = useState('');
+  const [fetchingUrl, setFetchingUrl] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
@@ -130,15 +134,35 @@ export const SkillDrawer: React.FC<SkillDrawerProps> = ({
     setAllowEntities(parsed.allowEntities);
   };
 
-  const handleSwitchTab = (nextTab: 'visual' | 'markdown') => {
+  const handleSwitchTab = (nextTab: 'visual' | 'markdown' | 'templates') => {
     if (nextTab === tab) return;
     if (nextTab === 'markdown') {
       syncVisualToMarkdown();
-    } else {
+    } else if (tab === 'markdown') {
       const parsed = parseSkillMarkdown(mdSource, name.trim() || '自定义技能');
       applyParsedInput(parsed);
     }
     setTab(nextTab);
+  };
+
+  const handleFetchFromUrl = async () => {
+    const clean = importUrl.trim();
+    if (!clean) {
+      onToast('请输入 GitHub 或 HTTPS SKILL.md 链接');
+      return;
+    }
+    setFetchingUrl(true);
+    const res = await bridge.fetchSkillMarkdownUrl(clean);
+    setFetchingUrl(false);
+    if (!res.ok || !res.data) {
+      onToast(res.error?.message ?? '拉取远端 SKILL.md 失败');
+      return;
+    }
+    const parsed = parseSkillMarkdown(res.data, '远端导入技能');
+    applyParsedInput(parsed);
+    setMdSource(res.data);
+    setTab('visual');
+    onToast(`已从链接载入「${parsed.name}」，确认后点击保存即可启用`);
   };
 
   const handleSave = async () => {
@@ -284,6 +308,13 @@ export const SkillDrawer: React.FC<SkillDrawerProps> = ({
               onClick={() => handleSwitchTab('markdown')}
             >
               📄 SKILL.md 源码
+            </button>
+            <button
+              type="button"
+              className={tab === 'templates' ? 'active' : ''}
+              onClick={() => handleSwitchTab('templates')}
+            >
+              ✨ 模板库 & URL 导入
             </button>
           </div>
 
@@ -484,7 +515,7 @@ export const SkillDrawer: React.FC<SkillDrawerProps> = ({
                 </div>
               </div>
             </>
-          ) : (
+          ) : tab === 'markdown' ? (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8, flex: 1, minHeight: 0 }}>
               <div className="muted" style={{ fontSize: 12 }}>
                 标准 YAML Frontmatter + Markdown 指令正文，可直接粘贴 GitHub 开源仓库的{' '}
@@ -495,6 +526,74 @@ export const SkillDrawer: React.FC<SkillDrawerProps> = ({
                 value={mdSource}
                 onChange={e => setMdSource(e.target.value)}
               />
+            </div>
+          ) : (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+              <div className="sec-card">
+                <div className="sec-card-title">
+                  <span>🌐 从 GitHub / HTTPS 链接一键导入 SKILL.md</span>
+                </div>
+                <div className="muted" style={{ fontSize: 12, marginBottom: 8 }}>
+                  支持直接粘贴 GitHub 文件网页链接（自动转换为 raw 下载地址）或任意 HTTPS Markdown 直链：
+                </div>
+                <div style={{ display: 'flex', gap: 8 }}>
+                  <input
+                    type="text"
+                    className="input"
+                    style={{ flex: 1 }}
+                    placeholder="https://github.com/owner/repo/blob/main/skills/my-skill/SKILL.md"
+                    value={importUrl}
+                    onChange={e => setImportUrl(e.target.value)}
+                  />
+                  <button
+                    type="button"
+                    className="btn btn-teal btn-sm"
+                    disabled={fetchingUrl}
+                    onClick={() => void handleFetchFromUrl()}
+                  >
+                    {fetchingUrl ? '拉取中…' : '⬇ 拉取载入'}
+                  </button>
+                </div>
+              </div>
+
+              <div>
+                <div className="skill-field-label" style={{ marginBottom: 8 }}>
+                  🧩 精选梦境专业流派模板（一键载入后可继续微调）
+                </div>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                  {CURATED_SKILL_TEMPLATES.map(tpl => (
+                    <div key={tpl.id} className="sec-card" style={{ padding: '12px 14px' }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                          <span style={{ fontSize: 20 }}>{tpl.skill.icon}</span>
+                          <div>
+                            <div style={{ fontWeight: 700, fontSize: 13.5 }}>{tpl.skill.name}</div>
+                            <div style={{ display: 'flex', gap: 6, marginTop: 2 }}>
+                              <span className="mini-tag entity">{tpl.category}</span>
+                              <span className="mini-tag">{tpl.badge}</span>
+                            </div>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          className="btn btn-primary btn-sm"
+                          onClick={() => {
+                            applyParsedInput(tpl.skill);
+                            setMdSource(tpl.markdownPreview);
+                            setTab('visual');
+                            onToast(`已载入模板「${tpl.skill.name}」，点击底部保存即可创建/覆盖`);
+                          }}
+                        >
+                          载入此模板
+                        </button>
+                      </div>
+                      <div className="muted" style={{ fontSize: 12, marginTop: 8, lineHeight: 1.55 }}>
+                        {tpl.skill.description}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
             </div>
           )}
         </div>

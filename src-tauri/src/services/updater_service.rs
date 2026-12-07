@@ -20,6 +20,7 @@ use tokio::io::AsyncWriteExt;
 
 const SETTING_UPDATE_CHANNEL: &str = "update_channel";
 const SETTING_AUTO_CHECK_UPDATES: &str = "auto_check_updates";
+const SETTING_SKIPPED_VERSION: &str = "update_skipped_version";
 
 const DEV_MANIFEST_URL: &str =
     "https://github.com/tianqijiuyun-latiao/dream-atlas/releases/download/dev-latest/latest-dev.json";
@@ -27,6 +28,8 @@ const STABLE_MANIFEST_URL: &str =
     "https://github.com/tianqijiuyun-latiao/dream-atlas/releases/latest/download/latest.json";
 
 const WINDOWS_UPDATE_PS1: &str = include_str!("windows_update.ps1");
+#[cfg_attr(windows, allow(dead_code))]
+const UNIX_UPDATE_SH: &str = include_str!("unix_update.sh");
 
 pub fn current_build_version() -> &'static str {
     option_env!("DREAM_ATLAS_BUILD_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"))
@@ -179,6 +182,27 @@ pub fn save_update_config(
     get_update_config(db)
 }
 
+pub fn skip_update_version(db: &Database, version: Option<&str>) -> AppResult<Option<String>> {
+    let now = chrono::Utc::now().to_rfc3339();
+    let clean = version.map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+    db.with_tx(|tx| {
+        if let Some(ref ver) = clean {
+            tx.execute(
+                "INSERT INTO app_settings(key, value, updated_at) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+                rusqlite::params![SETTING_SKIPPED_VERSION, ver, now],
+            )?;
+        } else {
+            tx.execute(
+                "DELETE FROM app_settings WHERE key = ?1",
+                rusqlite::params![SETTING_SKIPPED_VERSION],
+            )?;
+        }
+        Ok(())
+    })?;
+    Ok(clean)
+}
+
 fn parse_semver_tuple(raw: &str) -> ((u64, u64, u64), bool, String) {
     let trimmed = raw.trim().trim_start_matches(['v', 'V']);
     let mut parts = trimmed.splitn(2, '-');
@@ -268,8 +292,10 @@ pub fn select_best_asset(
 pub async fn check_for_updates(
     db: &Database,
     channel_override: Option<String>,
+    respect_skip: bool,
 ) -> AppResult<UpdateCheckResultDto> {
     let cfg = get_update_config(db)?;
+    let skipped_ver = db.with_conn(|conn| vault_service::get_setting(conn, SETTING_SKIPPED_VERSION))?;
     let channel = channel_override
         .as_deref()
         .map(normalize_channel)
@@ -346,7 +372,7 @@ pub async fn check_for_updates(
 
     let (os, arch) = current_os_arch();
     let best_asset = select_best_asset(&manifest.assets, os, arch, cfg.can_in_place_update);
-    let has_update = evaluate_update_available(
+    let raw_has_update = evaluate_update_available(
         &effective_channel,
         &cfg.current_version,
         &cfg.current_sha,
@@ -354,8 +380,16 @@ pub async fn check_for_updates(
         &manifest.version,
         &manifest.build_sha,
     );
+    let is_skipped = respect_skip
+        && raw_has_update
+        && skipped_ver
+            .as_deref()
+            .is_some_and(|s| !s.is_empty() && s == manifest.version);
+    let has_update = raw_has_update && !is_skipped;
 
-    let message = if has_update {
+    let message = if is_skipped {
+        format!("已按你的设置跳过版本 {}", manifest.version)
+    } else if has_update {
         format!(
             "发现新版本 {}（{} 通道）",
             manifest.version,
@@ -654,7 +688,39 @@ pub fn apply_downloaded_update(
 
     #[cfg(target_os = "macos")]
     {
-        let _ = asset_kind;
+        if asset_kind == "app" {
+            if let Ok(current_exe) = std::env::current_exe() {
+                if let Some(app_bundle) = current_exe
+                    .ancestors()
+                    .find(|p| p.extension().and_then(|e| e.to_str()) == Some("app"))
+                {
+                    let updates_dir = app
+                        .path()
+                        .app_data_dir()
+                        .unwrap_or_else(|_| std::env::temp_dir())
+                        .join("updates");
+                    let _ = std::fs::create_dir_all(&updates_dir);
+                    let script_path = updates_dir.join("apply-update.sh");
+                    let log_path = updates_dir.join("update.log");
+                    std::fs::write(&script_path, UNIX_UPDATE_SH)?;
+                    Command::new("bash")
+                        .arg(&script_path)
+                        .env("DA_UPDATE_SOURCE", &source)
+                        .env("DA_UPDATE_TARGET", app_bundle)
+                        .env("DA_UPDATE_PID", std::process::id().to_string())
+                        .env("DA_UPDATE_KIND", "app")
+                        .env("DA_UPDATE_LOG_PATH", &log_path)
+                        .spawn()
+                        .map_err(|e| AppError::Io(format!("启动 macOS 原地更新失败: {e}")))?;
+                    let handle = app.clone();
+                    std::thread::spawn(move || {
+                        std::thread::sleep(Duration::from_millis(160));
+                        handle.exit(0);
+                    });
+                    return Ok(());
+                }
+            }
+        }
         Command::new("open")
             .arg(&source)
             .spawn()
@@ -664,7 +730,36 @@ pub fn apply_downloaded_update(
 
     #[cfg(target_os = "linux")]
     {
-        let _ = asset_kind;
+        if asset_kind == "appimage" {
+            if let Ok(appimage_env) = std::env::var("APPIMAGE") {
+                if !appimage_env.trim().is_empty() {
+                    let updates_dir = app
+                        .path()
+                        .app_data_dir()
+                        .unwrap_or_else(|_| std::env::temp_dir())
+                        .join("updates");
+                    let _ = std::fs::create_dir_all(&updates_dir);
+                    let script_path = updates_dir.join("apply-update.sh");
+                    let log_path = updates_dir.join("update.log");
+                    std::fs::write(&script_path, UNIX_UPDATE_SH)?;
+                    Command::new("bash")
+                        .arg(&script_path)
+                        .env("DA_UPDATE_SOURCE", &source)
+                        .env("DA_UPDATE_TARGET", appimage_env)
+                        .env("DA_UPDATE_PID", std::process::id().to_string())
+                        .env("DA_UPDATE_KIND", "appimage")
+                        .env("DA_UPDATE_LOG_PATH", &log_path)
+                        .spawn()
+                        .map_err(|e| AppError::Io(format!("启动 Linux AppImage 更新失败: {e}")))?;
+                    let handle = app.clone();
+                    std::thread::spawn(move || {
+                        std::thread::sleep(Duration::from_millis(160));
+                        handle.exit(0);
+                    });
+                    return Ok(());
+                }
+            }
+        }
         Command::new("xdg-open")
             .arg(source.parent().unwrap_or(&source))
             .spawn()
@@ -774,5 +869,13 @@ mod tests {
         assert!(WINDOWS_UPDATE_PS1.contains("DA_UPDATE_TARGET"));
         assert!(WINDOWS_UPDATE_PS1.contains("Restore-OldExecutable"));
         assert!(WINDOWS_UPDATE_PS1.contains("WorkingDirectory $TargetDir"));
+    }
+
+    #[test]
+    fn embedded_unix_script_has_rollback_and_kinds() {
+        assert!(UNIX_UPDATE_SH.contains("DA_UPDATE_TARGET"));
+        assert!(UNIX_UPDATE_SH.contains("restore_backup"));
+        assert!(UNIX_UPDATE_SH.contains("appimage"));
+        assert!(UNIX_UPDATE_SH.contains("open -n"));
     }
 }

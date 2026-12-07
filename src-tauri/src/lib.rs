@@ -7,11 +7,16 @@ pub mod services;
 
 use commands::AppState;
 use db::Database;
-use services::{inbox_watcher::InboxWatcherManager, vault_service};
-use std::sync::Arc;
+use services::{
+    inbox_watcher::InboxWatcherManager, lan_drop_service::LanDropManager, vault_service,
+};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{Emitter, Manager};
+use tauri::{Emitter, Manager, WindowEvent};
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 
 fn show_main_window(app: &tauri::AppHandle) {
@@ -20,6 +25,107 @@ fn show_main_window(app: &tauri::AppHandle) {
         let _ = win.show();
         let _ = win.set_focus();
     }
+}
+
+fn parse_zen_hotkey(raw: &str) -> Result<(Shortcut, String), String> {
+    let trimmed = raw.trim();
+    let input = if trimmed.is_empty() { "Alt+Shift+D" } else { trimmed };
+    let mut mods = Modifiers::empty();
+    let mut key_code: Option<Code> = None;
+    let mut labels: Vec<&'static str> = Vec::new();
+    let mut key_label = String::new();
+
+    for token in input.split('+').map(str::trim).filter(|s| !s.is_empty()) {
+        let lower = token.to_ascii_lowercase();
+        match lower.as_str() {
+            "alt" | "option" => {
+                if !mods.contains(Modifiers::ALT) {
+                    mods |= Modifiers::ALT;
+                    labels.push("Alt");
+                }
+            }
+            "ctrl" | "control" => {
+                if !mods.contains(Modifiers::CONTROL) {
+                    mods |= Modifiers::CONTROL;
+                    labels.push("Ctrl");
+                }
+            }
+            "shift" => {
+                if !mods.contains(Modifiers::SHIFT) {
+                    mods |= Modifiers::SHIFT;
+                    labels.push("Shift");
+                }
+            }
+            "super" | "win" | "cmd" | "meta" => {
+                if !mods.contains(Modifiers::SUPER) {
+                    mods |= Modifiers::SUPER;
+                    labels.push("Super");
+                }
+            }
+            _ => {
+                let c = match lower.as_str() {
+                    "a" => Code::KeyA,
+                    "b" => Code::KeyB,
+                    "c" => Code::KeyC,
+                    "d" => Code::KeyD,
+                    "e" => Code::KeyE,
+                    "f" => Code::KeyF,
+                    "g" => Code::KeyG,
+                    "h" => Code::KeyH,
+                    "i" => Code::KeyI,
+                    "j" => Code::KeyJ,
+                    "k" => Code::KeyK,
+                    "l" => Code::KeyL,
+                    "m" => Code::KeyM,
+                    "n" => Code::KeyN,
+                    "o" => Code::KeyO,
+                    "p" => Code::KeyP,
+                    "q" => Code::KeyQ,
+                    "r" => Code::KeyR,
+                    "s" => Code::KeyS,
+                    "t" => Code::KeyT,
+                    "u" => Code::KeyU,
+                    "v" => Code::KeyV,
+                    "w" => Code::KeyW,
+                    "x" => Code::KeyX,
+                    "y" => Code::KeyY,
+                    "z" => Code::KeyZ,
+                    "space" => Code::Space,
+                    _ => return Err(format!("暂不支持热键键值: {token}（支持 A-Z 或 Space）")),
+                };
+                key_code = Some(c);
+                key_label = if lower == "space" {
+                    "Space".into()
+                } else {
+                    lower.to_ascii_uppercase()
+                };
+            }
+        }
+    }
+
+    let code = key_code.ok_or_else(|| "热键格式缺少字母或 Space 主键，例如 Alt+Shift+D".to_string())?;
+    if mods.is_empty() {
+        return Err("全局热键至少需包含一个修饰键（Alt / Ctrl / Shift）".into());
+    }
+    labels.push("KEY");
+    let mut normalized = labels[..labels.len() - 1].join("+");
+    normalized.push('+');
+    normalized.push_str(&key_label);
+    Ok((Shortcut::new(Some(mods), code), normalized))
+}
+
+pub fn register_zen_hotkey(app: &tauri::AppHandle, raw: &str) -> Result<String, String> {
+    let (shortcut, normalized) = parse_zen_hotkey(raw)?;
+    let gs = app.global_shortcut();
+    let _ = gs.unregister_all();
+    gs.on_shortcut(shortcut, |app, _sc, ev| {
+        if ev.state() == ShortcutState::Pressed {
+            show_main_window(app);
+            let _ = app.emit("app://open-zen-capture", ());
+        }
+    })
+    .map_err(|e| format!("注册全局快捷键 {normalized} 失败（可能与其他软件冲突）: {e}"))?;
+    Ok(normalized)
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -52,12 +158,16 @@ pub fn run() {
             }
 
             app.manage(AppState {
-                db,
+                db: Arc::clone(&db),
                 watcher,
+                lan_drop: Arc::new(LanDropManager::new()),
+                quitting: Arc::new(AtomicBool::new(false)),
                 agent_cancels: Default::default(),
                 runtime_cancels: Default::default(),
             });
 
+            // 每日首次启动自动生成并轮转保留最近 7 份 WAL 快照
+            let _ = db.rotate_auto_backup_if_due(7);
             services::updater_service::cleanup_stale_update_artifacts();
 
             // 系统托盘图标与快捷菜单
@@ -65,7 +175,7 @@ pub fn run() {
             let zen_item = MenuItem::with_id(
                 app,
                 "zen",
-                "🌙 晨间 60s 速记 (Alt+Shift+D)",
+                "🌙 晨间 60s 速记",
                 true,
                 None::<&str>,
             )?;
@@ -83,7 +193,12 @@ pub fn run() {
                         show_main_window(app);
                         let _ = app.emit("app://open-zen-capture", ());
                     }
-                    "quit" => app.exit(0),
+                    "quit" => {
+                        if let Some(st) = app.try_state::<AppState>() {
+                            st.quitting.store(true, Ordering::Relaxed);
+                        }
+                        app.exit(0);
+                    }
                     _ => {}
                 })
                 .on_tray_icon_event(|tray, event| {
@@ -98,16 +213,37 @@ pub fn run() {
                 })
                 .build(app)?;
 
-            // 全局快捷键 Alt+Shift+D：唤醒主窗并打开 60s 暗光速记
-            let zen_shortcut = Shortcut::new(Some(Modifiers::ALT | Modifiers::SHIFT), Code::KeyD);
-            let _ = app.global_shortcut().on_shortcut(zen_shortcut, |app, _sc, ev| {
-                if ev.state() == ShortcutState::Pressed {
-                    show_main_window(app);
-                    let _ = app.emit("app://open-zen-capture", ());
-                }
-            });
+            // 读取并注册全局速记热键（默认 Alt+Shift+D）
+            let saved_hotkey = db
+                .with_conn(|conn| vault_service::get_setting(conn, "zen_hotkey"))
+                .ok()
+                .flatten()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| "Alt+Shift+D".to_string());
+            if register_zen_hotkey(app.handle(), &saved_hotkey).is_err() {
+                let _ = register_zen_hotkey(app.handle(), "Alt+Shift+D");
+            }
 
             Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                let app = window.app_handle();
+                if let Some(st) = app.try_state::<AppState>() {
+                    if !st.quitting.load(Ordering::Relaxed) {
+                        let hide_to_tray = st
+                            .db
+                            .with_conn(|conn| vault_service::get_setting(conn, "close_to_tray"))
+                            .ok()
+                            .flatten()
+                            .is_some_and(|v| v.trim() == "1" || v.trim() == "true");
+                        if hide_to_tray {
+                            api.prevent_close();
+                            let _ = window.hide();
+                        }
+                    }
+                }
+            }
         })
         .invoke_handler(tauri::generate_handler![
             commands::cmd_vault_bootstrap,
@@ -189,9 +325,32 @@ pub fn run() {
             commands::cmd_update_get_config,
             commands::cmd_update_save_config,
             commands::cmd_update_check,
+            commands::cmd_update_skip_version,
             commands::cmd_update_download,
             commands::cmd_update_cancel,
             commands::cmd_update_apply_and_restart,
+            commands::cmd_vault_list_backups,
+            commands::cmd_vault_restore_backup,
+            commands::cmd_webdav_get_config,
+            commands::cmd_webdav_save_config,
+            commands::cmd_webdav_test,
+            commands::cmd_webdav_push,
+            commands::cmd_webdav_pull,
+            commands::cmd_desktop_get_prefs,
+            commands::cmd_desktop_save_prefs,
+            commands::cmd_lan_drop_status,
+            commands::cmd_lan_drop_start,
+            commands::cmd_lan_drop_stop,
+            commands::cmd_media_list,
+            commands::cmd_media_generate,
+            commands::cmd_media_read_data_url,
+            commands::cmd_media_delete,
+            commands::cmd_series_bible_list,
+            commands::cmd_series_bible_upsert,
+            commands::cmd_series_bible_delete,
+            commands::cmd_series_export_epub,
+            commands::cmd_series_export_book_html,
+            commands::cmd_agent_fetch_skill_url,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

@@ -1,5 +1,14 @@
-import React, { useEffect } from 'react';
-import { AgentView } from './components/AgentView';
+import React, { Suspense, useEffect } from 'react';
+
+const AgentView = React.lazy(() => import('./components/AgentView').then(m => ({ default: m.AgentView })));
+const AtlasView = React.lazy(() => import('./components/AtlasView').then(m => ({ default: m.AtlasView })));
+const InsightsView = React.lazy(() => import('./components/InsightsView').then(m => ({ default: m.InsightsView })));
+const SquareView = React.lazy(() => import('./components/SquareView').then(m => ({ default: m.SquareView })));
+const WorkbenchView = React.lazy(() => import('./components/WorkbenchView').then(m => ({ default: m.WorkbenchView })));
+const SettingsModal = React.lazy(() => import('./components/SettingsModal').then(m => ({ default: m.SettingsModal })));
+const UpdateModal = React.lazy(() => import('./components/UpdateModal').then(m => ({ default: m.UpdateModal })));
+const LanDropModal = React.lazy(() => import('./components/LanDropModal').then(m => ({ default: m.LanDropModal })));
+const StoryBibleModal = React.lazy(() => import('./components/StoryBibleModal').then(m => ({ default: m.StoryBibleModal })));
 
 class MainStageErrorBoundary extends React.Component<
   { resetKey: string; children: React.ReactNode },
@@ -54,8 +63,6 @@ class MainStageErrorBoundary extends React.Component<
     return this.props.children;
   }
 }
-import { AtlasView } from './components/AtlasView';
-import { InsightsView } from './components/InsightsView';
 import {
   ExportModal,
   ImportModal,
@@ -63,17 +70,13 @@ import {
   PublishModal,
   QuickDraftModal,
   SearchModal,
-  SettingsModal,
   VaultLockOverlay,
   ZenCaptureOverlay
 } from './components/Modals';
 import { Sidebar } from './components/Sidebar';
-import { UpdateModal } from './components/UpdateModal';
-import { SquareView } from './components/SquareView';
 import { StreakCelebration } from './components/StreakCelebration';
 import { TimelineView } from './components/TimelineView';
 import { Titlebar } from './components/Titlebar';
-import { WorkbenchView } from './components/WorkbenchView';
 import { computeStreakSummary } from './core/streak';
 import { useVaultStore } from './store/useVaultStore';
 
@@ -109,6 +112,8 @@ export const App: React.FC = () => {
         store.setPublishDreamId(null);
         store.setPosterDreamId(null);
         store.setExportMode(null);
+        store.setLanDropOpen(false);
+        store.setStoryBibleSeriesId(null);
         store.dismissCelebration();
       }
     };
@@ -119,6 +124,9 @@ export const App: React.FC = () => {
 
   const activeDream =
     vault.dreams.find(d => d.id === activeDreamId) ?? vault.dreams[0] ?? null;
+  const activeBibleSeries = store.storyBibleSeriesId
+    ? vault.series.find(s => s.id === store.storyBibleSeriesId) ?? null
+    : null;
 
   const draftCount = vault.dreams.filter(d => d.status === 'draft').length;
   const streak = computeStreakSummary(
@@ -163,6 +171,7 @@ export const App: React.FC = () => {
             store.setPage(p);
           }}
           onOpenZen={() => store.setZenOpen(true)}
+          onOpenLanDrop={() => store.setLanDropOpen(true)}
           onOpenQuickDraft={() => store.setQuickDraftState({ open: true })}
           onOpenImport={() => store.setImportOpen(true)}
           onOpenSearch={() => store.setSearchOpen(true)}
@@ -172,123 +181,130 @@ export const App: React.FC = () => {
 
         <main className="main-stage">
           <MainStageErrorBoundary resetKey={`${page}-${activeDreamId ?? ''}`}>
-            {page === 'timeline' && (
-              <TimelineView
-                dreams={vault.dreams}
-                entities={vault.entities}
-                series={vault.series}
-                realityLogs={vault.realityLogs ?? []}
-                celebratedMilestones={vault.celebratedMilestones ?? []}
-                heroCollapsed={vault.heroCollapsed}
-                onToggleHero={() => void store.toggleHeroCollapsed()}
-                onOpenDream={id => {
-                  store.setActiveDreamId(id);
-                  store.setPage('workbench');
-                }}
-                onDeleteDream={id => void store.deleteDream(id)}
-                onOpenQuickDraft={(presetDate, forceFuzzy) =>
-                  store.setQuickDraftState({ open: true, presetDate, forceFuzzy })
-                }
-                onOpenZen={() => store.setZenOpen(true)}
-                onOpenImport={() => store.setImportOpen(true)}
-                onGoAtlas={() => store.setPage('atlas')}
-                onUpsertRealityLog={log => void store.upsertRealityLog(log)}
-                onQuickCheckInNoDream={dateIso => void store.quickCheckInNoDream(dateIso)}
-                onReplayCelebration={days => store.replayCelebration(days)}
-              />
-            )}
+            <Suspense fallback={<div className="lazy-stage-fallback">正在唤醒星图视图…</div>}>
+              {page === 'timeline' && (
+                <TimelineView
+                  dreams={vault.dreams}
+                  entities={vault.entities}
+                  series={vault.series}
+                  realityLogs={vault.realityLogs ?? []}
+                  celebratedMilestones={vault.celebratedMilestones ?? []}
+                  heroCollapsed={vault.heroCollapsed}
+                  onToggleHero={() => void store.toggleHeroCollapsed()}
+                  onOpenDream={id => {
+                    store.setActiveDreamId(id);
+                    store.setPage('workbench');
+                  }}
+                  onDeleteDream={id => void store.deleteDream(id)}
+                  onOpenQuickDraft={(presetDate, forceFuzzy) =>
+                    store.setQuickDraftState({ open: true, presetDate, forceFuzzy })
+                  }
+                  onOpenZen={() => store.setZenOpen(true)}
+                  onOpenImport={() => store.setImportOpen(true)}
+                  onGoAtlas={() => store.setPage('atlas')}
+                  onOpenStoryBible={seriesId => store.setStoryBibleSeriesId(seriesId)}
+                  onUpsertRealityLog={log => void store.upsertRealityLog(log)}
+                  onQuickCheckInNoDream={dateIso => void store.quickCheckInNoDream(dateIso)}
+                  onReplayCelebration={days => store.replayCelebration(days)}
+                />
+              )}
 
-            {page === 'workbench' && activeDream && (
-              <WorkbenchView
-                dream={activeDream}
-                allDreams={vault.dreams}
-                entities={vault.entities}
-                series={vault.series}
-                dreamRelations={vault.dreamRelations ?? []}
-                aiMode={vault.aiMode}
-                aiBusy={store.aiBusy}
-                onBack={() => store.setPage('timeline')}
-                onUpdateDream={store.updateDream}
-                onDeleteDream={id => void store.deleteDream(id)}
-                onAddManualEntity={(dreamId, type, name) =>
-                  void store.addManualEntity(dreamId, type, name)
-                }
-                onUnlinkEntity={(dreamId, entityId) => void store.unlinkEntity(dreamId, entityId)}
-                onAddDreamRelation={(srcId, tgtId, relType) =>
-                  store.addDreamRelation(srcId, tgtId, relType)
-                }
-                onDeleteDreamRelation={relId => store.deleteDreamRelation(relId)}
-                onRunAiExtract={dreamId => void store.runAiExtract(dreamId)}
-                onAcceptAiCandidate={(dreamId, idx) =>
-                  void store.reviewAiCandidate(dreamId, idx, true)
-                }
-                onRejectAiCandidate={(dreamId, idx) =>
-                  void store.reviewAiCandidate(dreamId, idx, false)
-                }
-                onSendAiChat={(dreamId, perspective, text) =>
-                  void store.sendAiChat(dreamId, perspective, text)
-                }
-                onCreateSeriesForDream={(dreamId, name) =>
-                  void store.createSeriesForDream(dreamId, name)
-                }
-                onOpenEntityInAtlas={entityId => {
-                  store.setAtlasFocusNode(`ent:${entityId}`);
-                  store.setPage('atlas');
-                }}
-                onOpenDream={id => store.setActiveDreamId(id)}
-                onOpenPublish={id => store.setPublishDreamId(id)}
-                onOpenPoster={id => store.setPosterDreamId(id)}
-                onOpenSettings={() => store.setSettingsOpen(true)}
-                onToast={store.toast}
-              />
-            )}
+              {page === 'workbench' && activeDream && (
+                <WorkbenchView
+                  dream={activeDream}
+                  allDreams={vault.dreams}
+                  entities={vault.entities}
+                  series={vault.series}
+                  dreamRelations={vault.dreamRelations ?? []}
+                  aiMode={vault.aiMode}
+                  aiBusy={store.aiBusy}
+                  onBack={() => store.setPage('timeline')}
+                  onUpdateDream={store.updateDream}
+                  onDeleteDream={id => void store.deleteDream(id)}
+                  onAddManualEntity={(dreamId, type, name) =>
+                    void store.addManualEntity(dreamId, type, name)
+                  }
+                  onUnlinkEntity={(dreamId, entityId) => void store.unlinkEntity(dreamId, entityId)}
+                  onAddDreamRelation={(srcId, tgtId, relType) =>
+                    store.addDreamRelation(srcId, tgtId, relType)
+                  }
+                  onDeleteDreamRelation={relId => store.deleteDreamRelation(relId)}
+                  onRunAiExtract={dreamId => void store.runAiExtract(dreamId)}
+                  onAcceptAiCandidate={(dreamId, idx) =>
+                    void store.reviewAiCandidate(dreamId, idx, true)
+                  }
+                  onRejectAiCandidate={(dreamId, idx) =>
+                    void store.reviewAiCandidate(dreamId, idx, false)
+                  }
+                  onSendAiChat={(dreamId, perspective, text) =>
+                    void store.sendAiChat(dreamId, perspective, text)
+                  }
+                  onCreateSeriesForDream={(dreamId, name) =>
+                    void store.createSeriesForDream(dreamId, name)
+                  }
+                  onOpenEntityInAtlas={entityId => {
+                    store.setAtlasFocusNode(`ent:${entityId}`);
+                    store.setPage('atlas');
+                  }}
+                  onOpenDream={id => store.setActiveDreamId(id)}
+                  onOpenPublish={id => store.setPublishDreamId(id)}
+                  onOpenPoster={id => store.setPosterDreamId(id)}
+                  onOpenStoryBible={seriesId => store.setStoryBibleSeriesId(seriesId)}
+                  onOpenSettings={() => store.setSettingsOpen(true)}
+                  onToast={store.toast}
+                />
+              )}
 
-            {page === 'atlas' && (
-              <AtlasView
-                dreams={vault.dreams}
-                entities={vault.entities}
-                series={vault.series}
-                dreamRelations={vault.dreamRelations ?? []}
-                initialNodeKey={atlasFocusNode}
-                onOpenDream={id => {
-                  store.setActiveDreamId(id);
-                  store.setPage('workbench');
-                }}
-                onUpdateEntity={store.updateEntity}
-                onMergeEntities={store.mergeEntities}
-                onToast={store.toast}
-              />
-            )}
+              {page === 'atlas' && (
+                <AtlasView
+                  dreams={vault.dreams}
+                  entities={vault.entities}
+                  series={vault.series}
+                  dreamRelations={vault.dreamRelations ?? []}
+                  initialNodeKey={atlasFocusNode}
+                  onOpenDream={id => {
+                    store.setActiveDreamId(id);
+                    store.setPage('workbench');
+                  }}
+                  onUpdateEntity={store.updateEntity}
+                  onMergeEntities={store.mergeEntities}
+                  onToast={store.toast}
+                />
+              )}
 
-            {page === 'insights' && (
-              <InsightsView
-                dreams={vault.dreams}
-                entities={vault.entities}
-                realityLogs={vault.realityLogs ?? []}
-                celebratedMilestones={vault.celebratedMilestones ?? []}
-                onOpenExport={mode => store.setExportMode(mode)}
-                onToast={store.toast}
-              />
-            )}
+              {page === 'insights' && (
+                <InsightsView
+                  dreams={vault.dreams}
+                  entities={vault.entities}
+                  realityLogs={vault.realityLogs ?? []}
+                  celebratedMilestones={vault.celebratedMilestones ?? []}
+                  pinnedSigns={store.lucidPrefs.pinnedSigns}
+                  onTogglePinSign={label => store.togglePinnedDreamSign(label)}
+                  onOpenLucidSettings={() => store.setSettingsOpen(true)}
+                  onOpenExport={mode => store.setExportMode(mode)}
+                  onToast={store.toast}
+                />
+              )}
 
-            {page === 'agent' && (
-              <AgentView
-                onOpenDream={id => {
-                  store.setActiveDreamId(id);
-                  store.setPage('workbench');
-                }}
-                onOpenSettings={() => store.setSettingsOpen(true)}
-              />
-            )}
+              {page === 'agent' && (
+                <AgentView
+                  onOpenDream={id => {
+                    store.setActiveDreamId(id);
+                    store.setPage('workbench');
+                  }}
+                  onOpenSettings={() => store.setSettingsOpen(true)}
+                />
+              )}
 
-            {page === 'square' && (
-              <SquareView
-                localDreams={vault.dreams}
-                posts={vault.squarePosts}
-                onLikePost={postId => void store.likePost(postId)}
-                onAddComment={(postId, text) => void store.addComment(postId, text)}
-              />
-            )}
+              {page === 'square' && (
+                <SquareView
+                  localDreams={vault.dreams}
+                  posts={vault.squarePosts}
+                  onLikePost={postId => void store.likePost(postId)}
+                  onAddComment={(postId, text) => void store.addComment(postId, text)}
+                />
+              )}
+            </Suspense>
           </MainStageErrorBoundary>
         </main>
       </div>
@@ -354,51 +370,86 @@ export const App: React.FC = () => {
         onToast={store.toast}
       />
 
-      <SettingsModal
-        open={store.settingsOpen}
-        theme={vault.theme}
-        celebrationEnabled={vault.celebrationEnabled ?? true}
-        status={status}
-        rules={vault.desensitizeRules}
-        updateConfig={store.updateConfig}
-        updateCheck={store.updateCheck}
-        updateChecking={store.updateChecking}
-        onClose={() => store.setSettingsOpen(false)}
-        onChangeTheme={theme => void store.setTheme(theme)}
-        onChangeCelebrationEnabled={enabled => void store.setCelebrationEnabled(enabled)}
-        onBackupSnapshot={() => void store.backupSnapshot()}
-        onSetPinLock={pin => void store.setPinLock(pin)}
-        onSetWatchDir={dir => void store.setWatchDir(dir)}
-        onScanInboxNow={() => void store.scanInboxNow()}
-        onAddRule={(f, r) => void store.addDesensitizeRule(f, r)}
-        onRemoveRule={id => void store.removeDesensitizeRule(id)}
-        onResetDemo={() => void store.resetDemo()}
-        onSaveUpdateConfig={(channel, autoCheck) =>
-          void store.saveUpdateConfig(channel, autoCheck)
-        }
-        onCheckUpdate={channel => void store.checkForUpdates(false, channel)}
-        onOpenUpdateModal={() => {
-          store.setSettingsOpen(false);
-          store.setUpdateModalOpen(true);
-        }}
-        onToast={store.toast}
-      />
+      <Suspense fallback={null}>
+        {store.settingsOpen && (
+          <SettingsModal
+            open={store.settingsOpen}
+            theme={vault.theme}
+            celebrationEnabled={vault.celebrationEnabled ?? true}
+            status={status}
+            rules={vault.desensitizeRules}
+            updateConfig={store.updateConfig}
+            updateCheck={store.updateCheck}
+            updateChecking={store.updateChecking}
+            lucidPrefs={store.lucidPrefs}
+            onClose={() => store.setSettingsOpen(false)}
+            onChangeTheme={theme => void store.setTheme(theme)}
+            onChangeCelebrationEnabled={enabled => void store.setCelebrationEnabled(enabled)}
+            onBackupSnapshot={() => store.backupSnapshot()}
+            onRefreshVault={() => store.refreshVault()}
+            onSetPinLock={pin => void store.setPinLock(pin)}
+            onSetWatchDir={dir => void store.setWatchDir(dir)}
+            onScanInboxNow={() => void store.scanInboxNow()}
+            onAddRule={(f, r) => void store.addDesensitizeRule(f, r)}
+            onRemoveRule={id => void store.removeDesensitizeRule(id)}
+            onResetDemo={() => void store.resetDemo()}
+            onSaveUpdateConfig={(channel, autoCheck) =>
+              void store.saveUpdateConfig(channel, autoCheck)
+            }
+            onCheckUpdate={channel => void store.checkForUpdates(false, channel)}
+            onOpenUpdateModal={() => {
+              store.setSettingsOpen(false);
+              store.setUpdateModalOpen(true);
+            }}
+            onSaveLucidPrefs={prefs => store.saveLucidPrefs(prefs)}
+            onToast={store.toast}
+          />
+        )}
 
-      <UpdateModal
-        open={store.updateModalOpen}
-        config={store.updateConfig}
-        checkResult={store.updateCheck}
-        checking={store.updateChecking}
-        downloading={store.updateDownloading}
-        progress={store.updateProgress}
-        staged={store.updateStaged}
-        error={store.updateError}
-        onClose={() => store.setUpdateModalOpen(false)}
-        onRecheck={channel => void store.checkForUpdates(false, channel)}
-        onStartDownload={() => void store.downloadLatestUpdate()}
-        onCancelDownload={() => void store.cancelUpdateDownload()}
-        onApplyAndRestart={() => void store.applyDownloadedUpdate()}
-      />
+        {store.updateModalOpen && (
+          <UpdateModal
+            open={store.updateModalOpen}
+            config={store.updateConfig}
+            checkResult={store.updateCheck}
+            checking={store.updateChecking}
+            downloading={store.updateDownloading}
+            progress={store.updateProgress}
+            staged={store.updateStaged}
+            error={store.updateError}
+            onClose={() => store.setUpdateModalOpen(false)}
+            onRecheck={channel => void store.checkForUpdates(false, channel)}
+            onStartDownload={() => void store.downloadLatestUpdate()}
+            onCancelDownload={() => void store.cancelUpdateDownload()}
+            onApplyAndRestart={() => void store.applyDownloadedUpdate()}
+            onSkipVersion={() => void store.skipLatestUpdateVersion()}
+          />
+        )}
+
+        {store.lanDropOpen && (
+          <LanDropModal
+            open={store.lanDropOpen}
+            onClose={() => store.setLanDropOpen(false)}
+            onRefreshVault={() => store.refreshVault()}
+            onToast={store.toast}
+          />
+        )}
+
+        {activeBibleSeries && (
+          <StoryBibleModal
+            open={Boolean(activeBibleSeries)}
+            series={activeBibleSeries}
+            dreams={vault.dreams}
+            entities={vault.entities}
+            onClose={() => store.setStoryBibleSeriesId(null)}
+            onOpenDream={id => {
+              store.setStoryBibleSeriesId(null);
+              store.setActiveDreamId(id);
+              store.setPage('workbench');
+            }}
+            onToast={store.toast}
+          />
+        )}
+      </Suspense>
 
       <ExportModal
         mode={store.exportMode}

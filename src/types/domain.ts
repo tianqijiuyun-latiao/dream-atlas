@@ -761,3 +761,88 @@ export interface UpdateProgressEvent {
   totalBytes?: number | null;
   percent: number;
 }
+
+export interface BackupSnapshotInfoDto {
+  fileName: string;
+  path: string;
+  sizeBytes: number;
+  createdAt: string;
+  kind: 'auto' | 'manual' | 'pre_restore' | string;
+}
+
+export interface WebDavConfigDto {
+  enabled: boolean;
+  endpoint: string;
+  username: string;
+  remotePath: string;
+  hasPassword: boolean;
+  hasPassphrase: boolean;
+  lastSyncAt?: string | null;
+  lastSyncStatus?: string | null;
+}
+
+export interface WebDavSyncResultDto {
+  ok: boolean;
+  direction: 'push' | 'pull' | string;
+  message: string;
+  syncedAt: string;
+  remoteSizeBytes?: number | null;
+}
+
+export interface DesktopPrefsDto {
+  closeToTray: boolean;
+  zenHotkey: string;
+}
+
+export interface LanDropStatusDto {
+  running: boolean;
+  url: string;
+  pin: string;
+  port: number;
+  receivedCount: number;
+}
+
+export interface DreamMediaDto {
+  id: string;
+  dreamId: string;
+  kind: 'cover' | 'storyboard' | string;
+  panelNo?: number | null;
+  prompt: string;
+  relPath: string;
+  providerName: string;
+  modelName: string;
+  createdAt: string;
+}
+
+export type SeriesBibleCategory = 'world_rule' | 'foreshadow' | 'character' | 'location';
+export type SeriesBibleStatus = 'open' | 'resolved';
+
+export interface SeriesBibleEntryDto {
+  id: string;
+  seriesId: string;
+  category: SeriesBibleCategory;
+  title: string;
+  content: string;
+  status: SeriesBibleStatus;
+  linkedDreamIds: string[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SeriesBibleUpsertInput {
+  id?: string;
+  seriesId: string;
+  category: SeriesBibleCategory;
+  title: string;
+  content: string;
+  status: SeriesBibleStatus;
+  linkedDreamIds: string[];
+}
+
+export interface LucidPrefsDto {
+  enabled: boolean;
+  intervalMinutes: number;
+  startHour: number;
+  endHour: number;
+  pinnedSigns: string[];
+}

@@ -18,6 +18,7 @@ interface SidebarProps {
   activeProviderName?: string;
   onSwitchPage: (page: NavPage) => void;
   onOpenZen: () => void;
+  onOpenLanDrop?: () => void;
   onOpenQuickDraft: () => void;
   onOpenImport: () => void;
   onOpenSearch: () => void;
@@ -38,6 +39,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   activeProviderName,
   onSwitchPage,
   onOpenZen,
+  onOpenLanDrop,
   onOpenQuickDraft,
   onOpenImport,
   onOpenSearch,
@@ -80,6 +82,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
             📥 导入碎片
           </button>
         </div>
+        {onOpenLanDrop && (
+          <button className="btn btn-sm" onClick={onOpenLanDrop} style={{ justifyContent: 'center' }}>
+            📱 手机扫码速记 (局域网)
+          </button>
+        )}
         <button className="btn search-trigger" onClick={onOpenSearch}>
           <span>🔍 快速搜索</span>
           <span className="kbd">Ctrl+K</span>

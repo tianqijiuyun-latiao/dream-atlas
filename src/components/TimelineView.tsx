@@ -42,6 +42,7 @@ interface TimelineViewProps {
   onOpenZen: () => void;
   onOpenImport: () => void;
   onGoAtlas: () => void;
+  onOpenStoryBible?: (seriesId: string) => void;
   onUpsertRealityLog: (log: RealityLogDto) => void;
   onQuickCheckInNoDream: (dateIso: string) => void;
   onReplayCelebration: (days: number) => void;
@@ -61,6 +62,7 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
   onOpenZen,
   onOpenImport,
   onGoAtlas,
+  onOpenStoryBible,
   onUpsertRealityLog,
   onQuickCheckInNoDream,
   onReplayCelebration
@@ -248,7 +250,21 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
                   </span>
                 );
               })}
-              {ser && <span className="series-tag">🎬 {ser.name}</span>}
+              {ser && (
+                <button
+                  type="button"
+                  className="series-tag"
+                  style={{ cursor: onOpenStoryBible ? 'pointer' : undefined, border: 'none' }}
+                  title="打开连续梦设定圣经 & EPUB 导出"
+                  onClick={e => {
+                    if (!onOpenStoryBible) return;
+                    e.stopPropagation();
+                    onOpenStoryBible(ser.id);
+                  }}
+                >
+                  🎬 {ser.name}
+                </button>
+              )}
             </div>
             {d.isPublic && (
               <span className="mini-tag" style={{ background: 'var(--accent-teal-soft)', color: 'var(--accent-teal)' }}>
@@ -931,6 +947,11 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
                     <button className="btn btn-sm" onClick={onGoAtlas}>
                       🕸 查看星云图谱
                     </button>
+                    {onOpenStoryBible && series[0] && (
+                      <button className="btn btn-sm" onClick={() => onOpenStoryBible(series[0].id)}>
+                        📖 设定圣经 / EPUB
+                      </button>
+                    )}
                   </div>
                 </div>
               </div>

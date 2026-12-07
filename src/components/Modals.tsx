@@ -8,8 +8,7 @@ import { getActiveSensoryKeys, splitBatchPaste } from '../core/importParser';
 import { getLocalIsoDate } from '../core/streak';
 import { encodePcm16kWavBase64, mergeFloat32Chunks } from '../core/wavEncoder';
 import { bridge, isTauriRuntime } from '../services/bridge';
-import { ProviderManager } from './ProviderManager';
-import { RuntimeManager } from './RuntimeManager';
+export { SettingsModal } from './SettingsModal';
 import {
   DREAM_TYPES,
   DateType,
@@ -21,11 +20,6 @@ import {
   RuntimeProgressEvent,
   SENSORY_LIST,
   SensoryMap,
-  ThemeId,
-  UpdateChannel,
-  UpdateCheckResultDto,
-  UpdateConfigDto,
-  VaultStatusDto,
   getDreamDisplayTitle,
   getSensoryMeta
 } from '../types/domain';
@@ -1215,7 +1209,24 @@ function wrapCanvasText(
 
 export const PosterModal: React.FC<PosterModalProps> = ({ dream, rules, onClose, onToast }) => {
   const [useDesensitize, setUseDesensitize] = useState(true);
+  const [coverDataUrl, setCoverDataUrl] = useState<string | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    setCoverDataUrl(null);
+    if (!dream) return () => { active = false; };
+    void bridge.listDreamMedia(dream.id).then(async res => {
+      if (!active || !res.ok || !res.data) return;
+      const cover = res.data.find(m => m.kind === 'cover');
+      if (!cover) return;
+      const urlRes = await bridge.readMediaDataUrl(cover.relPath);
+      if (active && urlRes.ok && urlRes.data) {
+        setCoverDataUrl(urlRes.data);
+      }
+    });
+    return () => { active = false; };
+  }, [dream?.id]);
 
   useEffect(() => {
     if (!dream || !canvasRef.current) return;
@@ -1226,82 +1237,110 @@ export const PosterModal: React.FC<PosterModalProps> = ({ dream, rules, onClose,
     const H = canvas.height;
     const aura = getDreamAura(dream);
 
-    const grad = ctx.createLinearGradient(0, 0, W, H);
-    grad.addColorStop(0, aura.stops[0]);
-    grad.addColorStop(0.55, aura.stops[1]);
-    grad.addColorStop(1, '#070b14');
-    ctx.fillStyle = grad;
-    ctx.fillRect(0, 0, W, H);
+    const drawPoster = (coverImg?: HTMLImageElement) => {
+      const grad = ctx.createLinearGradient(0, 0, W, H);
+      grad.addColorStop(0, aura.stops[0]);
+      grad.addColorStop(0.55, aura.stops[1]);
+      grad.addColorStop(1, '#070b14');
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, W, H);
 
-    const glow = ctx.createRadialGradient(W * 0.72, H * 0.24, 20, W * 0.72, H * 0.24, 280);
-    glow.addColorStop(0, `${aura.accent}44`);
-    glow.addColorStop(1, 'transparent');
-    ctx.fillStyle = glow;
-    ctx.fillRect(0, 0, W, H);
+      if (coverImg) {
+        ctx.save();
+        ctx.globalAlpha = 0.32;
+        const imgAspect = coverImg.width / Math.max(1, coverImg.height);
+        const bannerH = 260;
+        const drawW = Math.max(W, bannerH * imgAspect);
+        const drawH = drawW / imgAspect;
+        ctx.drawImage(coverImg, (W - drawW) / 2, 0, drawW, drawH);
+        const fade = ctx.createLinearGradient(0, 40, 0, bannerH + 60);
+        fade.addColorStop(0, 'rgba(7,11,20,0.1)');
+        fade.addColorStop(1, '#070b14');
+        ctx.globalAlpha = 1;
+        ctx.fillStyle = fade;
+        ctx.fillRect(0, 40, W, bannerH + 20);
+        ctx.restore();
+      }
 
-    ctx.fillStyle = 'rgba(255,255,255,0.45)';
-    for (let i = 0; i < 42; i += 1) {
-      const sx = ((i * 173 + 47) % (W - 60)) + 30;
-      const sy = ((i * 251 + 29) % (H - 80)) + 40;
-      ctx.beginPath();
-      ctx.arc(sx, sy, i % 3 === 0 ? 1.8 : 1.0, 0, Math.PI * 2);
-      ctx.fill();
-    }
+      const glow = ctx.createRadialGradient(W * 0.72, H * 0.24, 20, W * 0.72, H * 0.24, 280);
+      glow.addColorStop(0, `${aura.accent}44`);
+      glow.addColorStop(1, 'transparent');
+      ctx.fillStyle = glow;
+      ctx.fillRect(0, 0, W, H);
 
-    ctx.strokeStyle = 'rgba(255,255,255,0.18)';
-    ctx.lineWidth = 2;
-    ctx.strokeRect(28, 28, W - 56, H - 56);
+      ctx.fillStyle = 'rgba(255,255,255,0.45)';
+      for (let i = 0; i < 42; i += 1) {
+        const sx = ((i * 173 + 47) % (W - 60)) + 30;
+        const sy = ((i * 251 + 29) % (H - 80)) + 40;
+        ctx.beginPath();
+        ctx.arc(sx, sy, i % 3 === 0 ? 1.8 : 1.0, 0, Math.PI * 2);
+        ctx.fill();
+      }
 
-    ctx.fillStyle = aura.accent;
-    ctx.font = 'bold 18px sans-serif';
-    ctx.fillText(`DREAM ATLAS · ${aura.label}`, 56, 78);
+      ctx.strokeStyle = 'rgba(255,255,255,0.18)';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(28, 28, W - 56, H - 56);
 
-    const dateLabel = dream.dateType === 'exact' ? dream.dreamDate ?? '' : dream.fuzzyEra || '模糊时间';
-    ctx.fillStyle = 'rgba(235,242,255,0.75)';
-    ctx.font = '16px monospace';
-    ctx.fillText(`${dateLabel}  |  ${DREAM_TYPES[dream.dreamType].label}`, 56, 110);
-
-    let titleStr = getDreamDisplayTitle(dream).text;
-    let bodyStr = dream.rawContent;
-    if (useDesensitize) {
-      titleStr = desensitizeWithDiff(titleStr, rules).plain;
-      bodyStr = desensitizeWithDiff(bodyStr, rules).plain;
-    }
-
-    ctx.fillStyle = '#ffffff';
-    ctx.font = 'bold 34px sans-serif';
-    wrapCanvasText(ctx, titleStr, 56, 178, W - 112, 46, 2);
-
-    ctx.fillStyle = 'rgba(230,238,255,0.88)';
-    ctx.font = '20px sans-serif';
-    wrapCanvasText(ctx, bodyStr, 56, 300, W - 112, 34, 8);
-
-    ctx.fillStyle = 'rgba(255,255,255,0.65)';
-    ctx.font = 'bold 16px sans-serif';
-    ctx.fillText(
-      `自由意志清醒度: ${'●'.repeat(dream.lucidityScore)}${'○'.repeat(5 - dream.lucidityScore)} (${dream.lucidityScore}/5)`,
-      56,
-      H - 210
-    );
-
-    const sKeys = getActiveSensoryKeys(dream.sensoryIntensities).slice(0, 4);
-    sKeys.forEach((sk, idx) => {
-      const sm = getSensoryMeta(sk);
-      const lv = dream.sensoryIntensities[sk] ?? 3;
-      const y = H - 168 + idx * 28;
-      ctx.fillStyle = 'rgba(235,242,255,0.85)';
-      ctx.font = '15px sans-serif';
-      ctx.fillText(sm.label, 56, y);
-      ctx.fillStyle = 'rgba(255,255,255,0.14)';
-      ctx.fillRect(140, y - 12, 220, 10);
       ctx.fillStyle = aura.accent;
-      ctx.fillRect(140, y - 12, (lv / 5) * 220, 10);
-    });
+      ctx.font = 'bold 18px sans-serif';
+      ctx.fillText(`DREAM ATLAS · ${aura.label}`, 56, 78);
 
-    ctx.fillStyle = 'rgba(255,255,255,0.45)';
-    ctx.font = '14px sans-serif';
-    ctx.fillText('Generated locally by Dream Atlas · Local-First Archive', 56, H - 52);
-  }, [dream, rules, useDesensitize]);
+      const dateLabel = dream.dateType === 'exact' ? dream.dreamDate ?? '' : dream.fuzzyEra || '模糊时间';
+      ctx.fillStyle = 'rgba(235,242,255,0.75)';
+      ctx.font = '16px monospace';
+      ctx.fillText(`${dateLabel}  |  ${DREAM_TYPES[dream.dreamType].label}`, 56, 110);
+
+      let titleStr = getDreamDisplayTitle(dream).text;
+      let bodyStr = dream.rawContent;
+      if (useDesensitize) {
+        titleStr = desensitizeWithDiff(titleStr, rules).plain;
+        bodyStr = desensitizeWithDiff(bodyStr, rules).plain;
+      }
+
+      ctx.fillStyle = '#ffffff';
+      ctx.font = 'bold 34px sans-serif';
+      wrapCanvasText(ctx, titleStr, 56, 178, W - 112, 46, 2);
+
+      ctx.fillStyle = 'rgba(230,238,255,0.88)';
+      ctx.font = '20px sans-serif';
+      wrapCanvasText(ctx, bodyStr, 56, 300, W - 112, 34, 8);
+
+      ctx.fillStyle = 'rgba(255,255,255,0.65)';
+      ctx.font = 'bold 16px sans-serif';
+      ctx.fillText(
+        `自由意志清醒度: ${'●'.repeat(dream.lucidityScore)}${'○'.repeat(5 - dream.lucidityScore)} (${dream.lucidityScore}/5)`,
+        56,
+        H - 210
+      );
+
+      const sKeys = getActiveSensoryKeys(dream.sensoryIntensities).slice(0, 4);
+      sKeys.forEach((sk, idx) => {
+        const sm = getSensoryMeta(sk);
+        const lv = dream.sensoryIntensities[sk] ?? 3;
+        const y = H - 168 + idx * 28;
+        ctx.fillStyle = 'rgba(235,242,255,0.85)';
+        ctx.font = '15px sans-serif';
+        ctx.fillText(sm.label, 56, y);
+        ctx.fillStyle = 'rgba(255,255,255,0.14)';
+        ctx.fillRect(140, y - 12, 220, 10);
+        ctx.fillStyle = aura.accent;
+        ctx.fillRect(140, y - 12, (lv / 5) * 220, 10);
+      });
+
+      ctx.fillStyle = 'rgba(255,255,255,0.45)';
+      ctx.font = '14px sans-serif';
+      ctx.fillText('Generated locally by Dream Atlas · Local-First Archive', 56, H - 52);
+    };
+
+    if (coverDataUrl) {
+      const img = new Image();
+      img.onload = () => drawPoster(img);
+      img.onerror = () => drawPoster();
+      img.src = coverDataUrl;
+    } else {
+      drawPoster();
+    }
+  }, [dream, rules, useDesensitize, coverDataUrl]);
 
   if (!dream) return null;
 
@@ -1376,336 +1415,7 @@ export const PosterModal: React.FC<PosterModalProps> = ({ dream, rules, onClose,
   );
 };
 
-/* ==================== 7. 设置、AI 模式、密钥链、安全锁与脱敏词典 ==================== */
-interface SettingsModalProps {
-  open: boolean;
-  theme: ThemeId;
-  celebrationEnabled: boolean;
-  status: VaultStatusDto | null;
-  rules: DesensitizeRuleDto[];
-  updateConfig: UpdateConfigDto | null;
-  updateCheck: UpdateCheckResultDto | null;
-  updateChecking: boolean;
-  onClose: () => void;
-  onChangeTheme: (t: ThemeId) => void;
-  onChangeCelebrationEnabled: (enabled: boolean) => void;
-  onBackupSnapshot: () => void;
-  onSetPinLock: (pin: string | null) => void;
-  onSetWatchDir: (dir: string | null) => void;
-  onScanInboxNow: () => void;
-  onAddRule: (findText: string, replaceText: string) => void;
-  onRemoveRule: (id: string) => void;
-  onResetDemo: () => void;
-  onSaveUpdateConfig: (channel: UpdateChannel, autoCheck: boolean) => void;
-  onCheckUpdate: (channel?: UpdateChannel) => void;
-  onOpenUpdateModal: () => void;
-  onToast?: (msg: string) => void;
-}
-
-export const SettingsModal: React.FC<SettingsModalProps> = ({
-  open,
-  theme,
-  celebrationEnabled,
-  status,
-  rules,
-  updateConfig,
-  updateCheck,
-  updateChecking,
-  onClose,
-  onChangeTheme,
-  onChangeCelebrationEnabled,
-  onBackupSnapshot,
-  onSetPinLock,
-  onSetWatchDir,
-  onScanInboxNow,
-  onAddRule,
-  onRemoveRule,
-  onResetDemo,
-  onSaveUpdateConfig,
-  onCheckUpdate,
-  onOpenUpdateModal,
-  onToast = () => {}
-}) => {
-  const [findText, setFindText] = useState('');
-  const [replaceText, setReplaceText] = useState('');
-  const [pinInput, setPinInput] = useState('');
-
-  if (!open) return null;
-
-  const pickWatchFolder = async () => {
-    if (!isTauriRuntime()) return;
-    const selected = await openDialog({
-      directory: true,
-      multiple: false,
-      title: '选择同步收件箱目录'
-    });
-    if (typeof selected === 'string' && selected) {
-      onSetWatchDir(selected);
-    }
-  };
-
-  return (
-    <div
-      className="modal-backdrop"
-      onMouseDown={e => {
-        if (e.target === e.currentTarget) onClose();
-      }}
-    >
-      <div className="modal wide">
-        <div className="modal-header">
-          <div className="modal-title">⚙ 系统设置、AI 引擎、本地存储安全与脱敏词典</div>
-          <button className="btn btn-ghost btn-sm" onClick={onClose}>
-            ✕
-          </button>
-        </div>
-        <div className="modal-body">
-          <div className="sec-card">
-            <div className="sec-card-title">
-              <span>🎨 界面主题皮肤</span>
-            </div>
-            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-              <button className={`btn ${theme === 'starlight' ? 'btn-primary' : ''}`} onClick={() => onChangeTheme('starlight')}>
-                🌌 星夜天文台 (默认)
-              </button>
-              <button className={`btn ${theme === 'dreamcore' ? 'btn-primary' : ''}`} onClick={() => onChangeTheme('dreamcore')}>
-                🔮 梦核暮紫
-              </button>
-              <button className={`btn ${theme === 'morning' ? 'btn-primary' : ''}`} onClick={() => onChangeTheme('morning')}>
-                ☀️ 晨雾纸张 (浅色)
-              </button>
-            </div>
-            <label style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 10, fontSize: 12.5, cursor: 'pointer', color: 'var(--text-secondary)' }}>
-              <input
-                type="checkbox"
-                checked={celebrationEnabled}
-                onChange={e => onChangeCelebrationEnabled(e.target.checked)}
-              />
-              <span>🎉 开启星轨连续观测里程碑庆祝动效（关闭后仍保留徽章与连签统计）</span>
-            </label>
-          </div>
-
-          <ProviderManager />
-
-          <RuntimeManager onToast={onToast} />
-
-          <div className="sec-card">
-            <div className="sec-card-title">
-              <span>🔄 软件更新与发布通道</span>
-              <span className="mini-tag entity">
-                当前 {(updateConfig?.channel ?? 'dev') === 'dev' ? 'Dev 测试版' : 'Stable 稳定版'}
-              </span>
-            </div>
-
-            <div className="update-channel-grid">
-              <button
-                type="button"
-                className={`update-channel-card ${(updateConfig?.channel ?? 'dev') === 'dev' ? 'active' : ''}`}
-                onClick={() => onSaveUpdateConfig('dev', updateConfig?.autoCheck ?? true)}
-              >
-                <div style={{ fontWeight: 700, fontSize: 13 }}>🧪 Dev 测试版（默认）</div>
-                <div className="muted" style={{ fontSize: 11.5, marginTop: 4, lineHeight: 1.5 }}>
-                  跟随 GitHub <code>dev</code> 分支每次合并自动构建的 Rolling Pre-release，第一时间体验新功能。
-                </div>
-              </button>
-
-              <button
-                type="button"
-                className={`update-channel-card ${updateConfig?.channel === 'stable' ? 'active' : ''}`}
-                onClick={() => onSaveUpdateConfig('stable', updateConfig?.autoCheck ?? true)}
-              >
-                <div style={{ fontWeight: 700, fontSize: 13 }}>🛡️ Stable 稳定版</div>
-                <div className="muted" style={{ fontSize: 11.5, marginTop: 4, lineHeight: 1.5 }}>
-                  仅接收 <code>release</code> 分支通过验证并镜像至 <code>main</code> 的正式版本（v1.0.0+）。
-                </div>
-              </button>
-            </div>
-
-            <label
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: 8,
-                fontSize: 12.5,
-                marginTop: 10,
-                cursor: 'pointer'
-              }}
-            >
-              <input
-                type="checkbox"
-                checked={updateConfig?.autoCheck ?? true}
-                onChange={e =>
-                  onSaveUpdateConfig(updateConfig?.channel ?? 'dev', e.target.checked)
-                }
-              />
-              <span>启动后自动静默检测所选通道更新，并在右上角标题栏提示</span>
-            </label>
-
-            <div
-              className="muted"
-              style={{
-                fontSize: 11.5,
-                marginTop: 10,
-                padding: '8px 10px',
-                borderRadius: 8,
-                background: 'rgba(148, 163, 184, 0.08)',
-                fontFamily: 'var(--font-mono)',
-                lineHeight: 1.6,
-                wordBreak: 'break-all'
-              }}
-            >
-              <div>
-                当前版本：{updateConfig?.currentVersion ?? '1.0.0'} · Build SHA:{' '}
-                {updateConfig?.currentSha ?? 'local'}
-              </div>
-              <div>更新目录：{updateConfig?.currentExeDir ?? '当前运行目录'}（原地替换升级，不硬编码 C 盘）</div>
-            </div>
-
-            <div style={{ display: 'flex', gap: 8, marginTop: 10, flexWrap: 'wrap', alignItems: 'center' }}>
-              <button
-                type="button"
-                className="btn btn-sm"
-                disabled={updateChecking}
-                onClick={() => onCheckUpdate(updateConfig?.channel ?? 'dev')}
-              >
-                {updateChecking ? '正在检查远端版本…' : '🔄 立即检查更新'}
-              </button>
-
-              {updateCheck?.hasUpdate ? (
-                <button
-                  type="button"
-                  className="btn btn-teal btn-sm"
-                  onClick={onOpenUpdateModal}
-                >
-                  🚀 发现新版本 {updateCheck.latestVersion} · 查看并升级
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  className="btn btn-ghost btn-sm"
-                  onClick={onOpenUpdateModal}
-                >
-                  打开更新详情面板
-                </button>
-              )}
-            </div>
-          </div>
-
-          <div className="sec-card">
-            <div className="sec-card-title">
-              <span>💾 本地 SQLite 存储、WAL 快照灾备 & 应用锁</span>
-              {status?.sqliteVecEnabled && (
-                <span className="mini-tag" style={{ color: 'var(--accent-teal)' }}>
-                  sqlite-vec 已激活
-                </span>
-              )}
-            </div>
-            <div style={{ fontFamily: 'var(--font-mono)', fontSize: 11.5, color: 'var(--text-secondary)', marginBottom: 8 }}>
-              数据库位置：{status?.dbPath || 'browser://localStorage'}
-            </div>
-            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 10 }}>
-              <button className="btn btn-sm" onClick={onBackupSnapshot}>
-                💾 立即生成 SQLite WAL 快照
-              </button>
-              {isTauriRuntime() && (
-                <>
-                  <button className="btn btn-sm" onClick={() => void pickWatchFolder()}>
-                    📁 绑定同步收件箱目录
-                  </button>
-                  {status?.watchDir && (
-                    <button className="btn btn-sm" onClick={onScanInboxNow}>
-                      🔄 扫描同步目录
-                    </button>
-                  )}
-                </>
-              )}
-            </div>
-            {isTauriRuntime() && (
-              <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 6 }}>
-                <input
-                  type="password"
-                  className="input"
-                  style={{ width: 220 }}
-                  value={pinInput}
-                  onChange={e => setPinInput(e.target.value)}
-                  placeholder="设置至少 4 位应用锁 PIN..."
-                />
-                <button
-                  className="btn btn-sm"
-                  onClick={() => {
-                    onSetPinLock(pinInput);
-                    setPinInput('');
-                  }}
-                >
-                  {status?.hasPinLock ? '更新 Argon2id 锁' : '开启应用锁'}
-                </button>
-                {status?.hasPinLock && (
-                  <button className="btn btn-ghost btn-sm" onClick={() => onSetPinLock(null)}>
-                    关闭应用锁
-                  </button>
-                )}
-              </div>
-            )}
-          </div>
-
-          <div className="sec-card">
-            <div className="sec-card-title">
-              <span>🛡️ 全局隐私脱敏词典（发布及导出海报时自动替换）</span>
-            </div>
-            {rules.map(r => (
-              <div key={r.id} style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 6, fontSize: 12.5 }}>
-                <span className="mini-tag">{r.findText}</span>
-                <span>→</span>
-                <span className="mini-tag" style={{ color: 'var(--accent-teal)' }}>
-                  {r.replaceText}
-                </span>
-                <button className="btn btn-ghost btn-sm" onClick={() => onRemoveRule(r.id)}>
-                  删除
-                </button>
-              </div>
-            ))}
-            <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
-              <input
-                type="text"
-                className="input"
-                placeholder="敏感词/真名，如：陈某"
-                style={{ flex: 1 }}
-                value={findText}
-                onChange={e => setFindText(e.target.value)}
-              />
-              <input
-                type="text"
-                className="input"
-                placeholder="替换为，如：[同事C]"
-                style={{ flex: 1 }}
-                value={replaceText}
-                onChange={e => setReplaceText(e.target.value)}
-              />
-              <button
-                className="btn btn-sm"
-                onClick={() => {
-                  if (!findText.trim() || !replaceText.trim()) return;
-                  onAddRule(findText.trim(), replaceText.trim());
-                  setFindText('');
-                  setReplaceText('');
-                }}
-              >
-                添加规则
-              </button>
-            </div>
-          </div>
-        </div>
-        <div className="modal-footer">
-          <button className="btn btn-sm" style={{ color: 'var(--danger)' }} onClick={onResetDemo}>
-            ↺ 重置演示数据
-          </button>
-          <button className="btn btn-primary btn-sm" onClick={onClose}>
-            完成
-          </button>
-        </div>
-      </div>
-    </div>
-  );
-};
+/* SettingsModal 已独立拆分为 ./SettingsModal.tsx 并在文件顶部 re-export */
 
 /* ==================== 8. 结构化导出预览与本地文件保存 ==================== */
 interface ExportModalProps {

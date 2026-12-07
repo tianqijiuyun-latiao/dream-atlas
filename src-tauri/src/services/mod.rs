@@ -1,7 +1,11 @@
 pub mod agent_service;
 pub mod ai_adapter;
 pub mod audio_service;
+pub mod backup_sync_service;
+pub mod epub_service;
 pub mod inbox_watcher;
+pub mod lan_drop_service;
+pub mod media_service;
 pub mod runtime_manager;
 pub mod security;
 pub mod updater_service;

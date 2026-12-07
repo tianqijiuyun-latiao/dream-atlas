@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
-fn base64_decode(input: &str) -> AppResult<Vec<u8>> {
+pub(crate) fn base64_decode(input: &str) -> AppResult<Vec<u8>> {
     let mut buf = Vec::with_capacity((input.len() * 3) / 4);
     let mut val: u32 = 0;
     let mut valb: i32 = -8;
@@ -37,7 +37,7 @@ fn base64_decode(input: &str) -> AppResult<Vec<u8>> {
     Ok(buf)
 }
 
-fn base64_encode(bytes: &[u8]) -> String {
+pub(crate) fn base64_encode(bytes: &[u8]) -> String {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(((bytes.len() + 2) / 3) * 4);
     let mut i = 0;

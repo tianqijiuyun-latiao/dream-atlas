@@ -92,6 +92,43 @@ pub fn has_provider_api_key(provider_id: &str) -> bool {
     matches!(get_provider_api_key(provider_id), Ok(Some(_)))
 }
 
+pub fn set_named_secret(key_name: &str, value: &str) -> AppResult<()> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return clear_named_secret(key_name);
+    }
+    let entry = Entry::new(KEYRING_SERVICE, key_name)
+        .map_err(|e| AppError::Io(format!("无法访问系统凭据管理器: {e}")))?;
+    entry
+        .set_password(trimmed)
+        .map_err(|e| AppError::Io(format!("保存密钥到系统凭据链失败: {e}")))?;
+    Ok(())
+}
+
+pub fn get_named_secret(key_name: &str) -> AppResult<Option<String>> {
+    let entry = Entry::new(KEYRING_SERVICE, key_name)
+        .map_err(|e| AppError::Io(format!("无法访问系统凭据管理器: {e}")))?;
+    match entry.get_password() {
+        Ok(pw) if !pw.trim().is_empty() => Ok(Some(pw)),
+        Ok(_) => Ok(None),
+        Err(keyring::Error::NoEntry) => Ok(None),
+        Err(e) => Err(AppError::Io(format!("读取系统凭据失败: {e}"))),
+    }
+}
+
+pub fn clear_named_secret(key_name: &str) -> AppResult<()> {
+    let entry = Entry::new(KEYRING_SERVICE, key_name)
+        .map_err(|e| AppError::Io(format!("无法访问系统凭据管理器: {e}")))?;
+    match entry.delete_credential() {
+        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+        Err(e) => Err(AppError::Io(format!("清除系统凭据失败: {e}"))),
+    }
+}
+
+pub fn has_named_secret(key_name: &str) -> bool {
+    matches!(get_named_secret(key_name), Ok(Some(_)))
+}
+
 pub fn has_pin_lock(db: &Database) -> AppResult<bool> {
     db.with_conn(|conn| {
         let val: Option<String> = conn

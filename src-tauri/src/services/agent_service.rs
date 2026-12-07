@@ -1291,6 +1291,60 @@ where
     })
 }
 
+pub fn rewrite_github_skill_raw_url(raw_url: &str) -> AppResult<String> {
+    let trimmed = raw_url.trim();
+    if !trimmed.starts_with("https://") {
+        return Err(AppError::Validation(
+            "出于安全考虑，仅支持从 https:// 链接导入 SKILL.md".into(),
+        ));
+    }
+    if let Some(rest) = trimmed.strip_prefix("https://github.com/") {
+        let parts: Vec<&str> = rest.split('/').collect();
+        // github.com/{owner}/{repo}/blob/{branch}/{path...}
+        if parts.len() >= 5 && parts[2] == "blob" {
+            let owner = parts[0];
+            let repo = parts[1];
+            let branch = parts[3];
+            let file_path = parts[4..].join("/");
+            return Ok(format!(
+                "https://raw.githubusercontent.com/{owner}/{repo}/{branch}/{file_path}"
+            ));
+        }
+    }
+    Ok(trimmed.to_string())
+}
+
+pub async fn fetch_skill_markdown_from_url(url: &str) -> AppResult<String> {
+    let resolved = rewrite_github_skill_raw_url(url)?;
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(15))
+        .user_agent("DreamAtlas-SkillImporter/1.0")
+        .build()
+        .map_err(|e| AppError::Io(format!("初始化技能下载客户端失败: {e}")))?;
+
+    let resp = client
+        .get(&resolved)
+        .send()
+        .await
+        .map_err(|e| AppError::Io(format!("获取远端 SKILL.md 失败: {e}")))?;
+    if !resp.status().is_success() {
+        return Err(AppError::Io(format!(
+            "拉取技能文件失败：HTTP {}",
+            resp.status().as_u16()
+        )));
+    }
+    let bytes = resp
+        .bytes()
+        .await
+        .map_err(|e| AppError::Io(format!("读取技能响应体失败: {e}")))?;
+    if bytes.len() > 256 * 1024 {
+        return Err(AppError::Validation("SKILL.md 文件体积超过 256KB 限制".into()));
+    }
+    let text = String::from_utf8(bytes.to_vec())
+        .map_err(|_| AppError::Validation("远端文件不是有效的 UTF-8 文本".into()))?;
+    Ok(text)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1517,5 +1571,18 @@ mod tests {
         assert_eq!(acts.len(), 1);
         assert_eq!(acts[0].action_type, "create_series");
         assert_eq!(acts[0].title, "归纳连续剧《水镜车站》");
+    }
+
+    #[test]
+    fn rewrites_github_blob_urls_and_enforces_https() {
+        assert!(rewrite_github_skill_raw_url("http://example.com/SKILL.md").is_err());
+        let rewritten = rewrite_github_skill_raw_url(
+            "https://github.com/owner/repo/blob/main/skills/dream/SKILL.md",
+        )
+        .unwrap();
+        assert_eq!(
+            rewritten,
+            "https://raw.githubusercontent.com/owner/repo/main/skills/dream/SKILL.md"
+        );
     }
 }
