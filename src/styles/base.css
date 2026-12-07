@@ -64,6 +64,32 @@ button, input, textarea, select {
   min-width: 0;
 }
 
+.titlebar-sidebar-btn {
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  display: inline-grid;
+  place-items: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+
+.titlebar-sidebar-btn:hover {
+  background: var(--bg-surface-hover);
+  border-color: var(--border-subtle);
+  color: var(--text-primary);
+}
+
+.titlebar-sidebar-btn.collapsed {
+  color: var(--accent-primary);
+  background: var(--accent-primary-soft);
+  border-color: rgba(126, 148, 255, 0.32);
+}
+
 .titlebar-orb,
 .titlebar-name,
 .titlebar-pill {
@@ -251,6 +277,17 @@ body[data-theme="morning"] .titlebar-search .kbd {
   flex-direction: column;
   padding: 14px 12px;
   user-select: none;
+  overflow: hidden;
+  transition: width 0.2s cubic-bezier(0.22, 1, 0.36, 1), padding 0.2s ease, opacity 0.16s ease, border-color 0.2s ease;
+}
+
+.sidebar.collapsed {
+  width: 0;
+  padding-left: 0;
+  padding-right: 0;
+  border-right-color: transparent;
+  opacity: 0;
+  pointer-events: none;
 }
 
 .brand { display: flex; align-items: center; justify-content: space-between; padding: 4px 6px 14px; }

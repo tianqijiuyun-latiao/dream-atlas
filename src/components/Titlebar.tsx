@@ -10,6 +10,8 @@ interface TitlebarProps {
   updateVersion?: string;
   updateChannel?: UpdateChannel;
   zenHotkey?: string;
+  sidebarCollapsed?: boolean;
+  onToggleSidebar?: () => void;
   onOpenSearch: () => void;
   onOpenZen: () => void;
   onOpenUpdate?: () => void;
@@ -22,6 +24,8 @@ export const Titlebar: React.FC<TitlebarProps> = ({
   updateVersion,
   updateChannel,
   zenHotkey = 'Alt+Shift+D',
+  sidebarCollapsed = false,
+  onToggleSidebar,
   onOpenSearch,
   onOpenZen,
   onOpenUpdate
@@ -71,6 +75,27 @@ export const Titlebar: React.FC<TitlebarProps> = ({
   return (
     <header className="titlebar" data-tauri-drag-region>
       <div className="titlebar-left" data-tauri-drag-region>
+        {onToggleSidebar && (
+          <button
+            type="button"
+            className={`titlebar-sidebar-btn ${sidebarCollapsed ? 'collapsed' : ''}`}
+            title={sidebarCollapsed ? '展开左侧导航栏' : '隐藏左侧导航栏'}
+            aria-label={sidebarCollapsed ? '展开左侧导航栏' : '隐藏左侧导航栏'}
+            aria-pressed={!sidebarCollapsed}
+            onMouseDown={e => e.stopPropagation()}
+            onClick={onToggleSidebar}
+          >
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <rect x="3" y="4" width="18" height="16" rx="2.5" />
+              <line x1="9" y1="4" x2="9" y2="20" />
+              {sidebarCollapsed ? (
+                <polyline points="13 10 15.5 12 13 14" />
+              ) : (
+                <polyline points="15 10 12.5 12 15 14" />
+              )}
+            </svg>
+          </button>
+        )}
         <span className="titlebar-orb" />
         <span className="titlebar-name" data-tauri-drag-region>
           Dream Atlas

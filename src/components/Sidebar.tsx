@@ -25,6 +25,7 @@ interface SidebarProps {
   onOpenSearch: () => void;
   onOpenSettings: () => void;
   onChangeTheme: (theme: ThemeId) => void;
+  collapsed?: boolean;
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({
@@ -46,7 +47,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onOpenImport,
   onOpenSearch,
   onOpenSettings,
-  onChangeTheme
+  onChangeTheme,
+  collapsed = false
 }) => {
   const modeClass = aiMode === 'offline' ? 'offline' : aiMode === 'cloud' ? 'ai-cloud' : 'ai-local';
   const dotClass = aiMode === 'offline' ? 'teal' : aiMode === 'cloud' ? 'indigo' : 'violet';
@@ -60,7 +62,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const activeNav = page === 'workbench' ? 'timeline' : page;
 
   return (
-    <aside className="sidebar">
+    <aside className={`sidebar ${collapsed ? 'collapsed' : ''}`} aria-hidden={collapsed}>
       <div className="brand">
         <div className="brand-left">
           <div className="brand-logo">DA</div>

@@ -1,4 +1,4 @@
-import React, { Suspense, useEffect, useMemo } from 'react';
+import React, { Suspense, useEffect, useMemo, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 
 const AgentView = React.lazy(() => import('./components/AgentView').then(m => ({ default: m.AgentView })));
@@ -217,6 +217,26 @@ export const App: React.FC = () => {
     ? vault.dreams.find(d => d.id === posterDreamId) ?? null
     : null;
 
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('dream-atlas-sidebar-collapsed') === '1';
+    } catch {
+      return false;
+    }
+  });
+
+  const toggleSidebar = () => {
+    setSidebarCollapsed(prev => {
+      const next = !prev;
+      try {
+        localStorage.setItem('dream-atlas-sidebar-collapsed', next ? '1' : '0');
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  };
+
   return (
     <div className="app-root">
       <Titlebar
@@ -226,6 +246,8 @@ export const App: React.FC = () => {
         updateVersion={updateCheck?.latestVersion}
         updateChannel={updateConfig?.channel}
         zenHotkey={desktopPrefs.zenHotkey}
+        sidebarCollapsed={sidebarCollapsed}
+        onToggleSidebar={toggleSidebar}
         onOpenSearch={() => actions.setSearchOpen(true)}
         onOpenZen={() => actions.setZenOpen(true)}
         onOpenUpdate={() => actions.setUpdateModalOpen(true)}
@@ -233,6 +255,7 @@ export const App: React.FC = () => {
 
       <div className="app-shell">
         <Sidebar
+          collapsed={sidebarCollapsed}
           page={page}
           draftCount={draftCount}
           totalDreams={vault.dreams.length}

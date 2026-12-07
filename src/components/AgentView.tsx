@@ -81,6 +81,22 @@ export const AgentView: React.FC<AgentViewProps> = ({ onOpenDream, onOpenSetting
   const [expandedTraces, setExpandedTraces] = useState<Record<string, boolean>>({});
   const [confirmedSuggestions, setConfirmedSuggestions] = useState<Record<string, boolean>>({});
   const [confirmedActions, setConfirmedActions] = useState<Record<string, boolean>>({});
+  const [sessionsCollapsed, setSessionsCollapsed] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('dream-atlas-agent-sessions-collapsed') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [composerInputHeight, setComposerInputHeight] = useState<number | null>(() => {
+    try {
+      const saved = Number(localStorage.getItem('dream-atlas-agent-composer-height'));
+      return Number.isFinite(saved) && saved >= 50 && saved <= 440 ? saved : null;
+    } catch {
+      return null;
+    }
+  });
+  const [resizingComposer, setResizingComposer] = useState(false);
   const messagesScrollRef = useRef<HTMLDivElement | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -88,6 +104,61 @@ export const AgentView: React.FC<AgentViewProps> = ({ onOpenDream, onOpenSetting
   const autoFollowRef = useRef(true);
   const pendingDeltaRef = useRef<{ streamId: string; text: string } | null>(null);
   const flushTimerRef = useRef<number | null>(null);
+
+  const toggleSessionsPane = () => {
+    setSessionsCollapsed(prev => {
+      const next = !prev;
+      try {
+        localStorage.setItem('dream-atlas-agent-sessions-collapsed', next ? '1' : '0');
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  };
+
+  const resetComposerHeight = () => {
+    setComposerInputHeight(null);
+    try {
+      localStorage.removeItem('dream-atlas-agent-composer-height');
+    } catch {
+      // ignore
+    }
+  };
+
+  const startComposerResize = (e: React.MouseEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    const startY = e.clientY;
+    const startHeight =
+      textareaRef.current?.getBoundingClientRect().height ?? composerInputHeight ?? 52;
+    let latestHeight = Math.round(startHeight);
+    setResizingComposer(true);
+    document.body.style.cursor = 'ns-resize';
+    document.body.style.userSelect = 'none';
+
+    const onMouseMove = (ev: MouseEvent) => {
+      const maxH = Math.max(200, Math.min(440, Math.round(window.innerHeight * 0.48)));
+      const deltaY = startY - ev.clientY;
+      latestHeight = Math.max(50, Math.min(maxH, Math.round(startHeight + deltaY)));
+      setComposerInputHeight(latestHeight);
+    };
+
+    const onMouseUp = () => {
+      window.removeEventListener('mousemove', onMouseMove);
+      window.removeEventListener('mouseup', onMouseUp);
+      document.body.style.cursor = '';
+      document.body.style.userSelect = '';
+      setResizingComposer(false);
+      try {
+        localStorage.setItem('dream-atlas-agent-composer-height', String(latestHeight));
+      } catch {
+        // ignore
+      }
+    };
+
+    window.addEventListener('mousemove', onMouseMove);
+    window.addEventListener('mouseup', onMouseUp);
+  };
 
   useEffect(() => {
     if (!isTauriRuntime()) return;
@@ -167,9 +238,13 @@ export const AgentView: React.FC<AgentViewProps> = ({ onOpenDream, onOpenSetting
   useEffect(() => {
     const el = textareaRef.current;
     if (!el) return;
+    if (composerInputHeight !== null) {
+      el.style.height = `${composerInputHeight}px`;
+      return;
+    }
     el.style.height = 'auto';
     el.style.height = `${Math.min(el.scrollHeight, 180)}px`;
-  }, [draft]);
+  }, [draft, composerInputHeight]);
 
   useEffect(() => {
     void loadAgentSkills();
@@ -388,9 +463,9 @@ export const AgentView: React.FC<AgentViewProps> = ({ onOpenDream, onOpenSetting
       </div>
 
       {/* 主双栏区域 */}
-      <div className="agent-body">
+      <div className={`agent-body ${sessionsCollapsed ? 'sessions-collapsed' : ''}`}>
         {/* 左侧会话列表 */}
-        <aside className="agent-sessions-pane">
+        <aside className="agent-sessions-pane" aria-hidden={sessionsCollapsed}>
           <button
             type="button"
             className="btn btn-primary"
@@ -454,52 +529,72 @@ export const AgentView: React.FC<AgentViewProps> = ({ onOpenDream, onOpenSetting
         <section className="agent-chat-pane">
           {/* 技能模式胶囊 + 多选梦境上下文 */}
           <div className="agent-controls-bar">
-            <div className="agent-skill-pills">
-              {skillsList.map(m => {
-                const isActive = m.id === currentSkill.id;
-                return (
-                  <div
-                    key={m.id}
-                    className={`agent-skill-pill-wrap ${isActive ? 'active' : ''}`}
-                    onContextMenu={e => {
-                      e.preventDefault();
-                      openSkillEditor(m);
-                    }}
-                  >
-                    <button
-                      type="button"
-                      className={`chip ${isActive ? 'active' : ''}`}
-                      title={`${m.description}（右键或在选中后点 ✎ 可查看与编辑）`}
-                      onClick={() => setSkillMode(m.id)}
-                    >
-                      <span>{m.icon}</span>
-                      <span>{m.name}</span>
-                      {m.isCustomized && (
-                        <span className="agent-skill-custom-dot" title="已自定义修改" />
-                      )}
-                    </button>
-                    {isActive && (
-                      <button
-                        type="button"
-                        className="agent-skill-edit-btn"
-                        title={`查看 / 编辑「${m.name}」详情与提示词`}
-                        aria-label={`编辑${m.name}`}
-                        onClick={() => openSkillEditor(m)}
-                      >
-                        ✎
-                      </button>
-                    )}
-                  </div>
-                );
-              })}
+            <div className="agent-controls-left">
               <button
                 type="button"
-                className="chip agent-skill-add-btn"
-                title="新建自定义技能或导入 GitHub SKILL.md"
-                onClick={() => openSkillEditor(null)}
+                className={`agent-sidebar-toggle ${sessionsCollapsed ? 'collapsed' : ''}`}
+                title={sessionsCollapsed ? '展开历史会话栏' : '隐藏历史会话栏'}
+                aria-label={sessionsCollapsed ? '展开历史会话栏' : '隐藏历史会话栏'}
+                aria-pressed={!sessionsCollapsed}
+                onClick={toggleSessionsPane}
               >
-                + 新建/导入
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                  <rect x="3" y="4" width="18" height="16" rx="2.5" />
+                  <line x1="9" y1="4" x2="9" y2="20" />
+                  {sessionsCollapsed ? (
+                    <polyline points="13 10 15.5 12 13 14" />
+                  ) : (
+                    <polyline points="15 10 12.5 12 15 14" />
+                  )}
+                </svg>
               </button>
+              <div className="agent-skill-pills">
+                {skillsList.map(m => {
+                  const isActive = m.id === currentSkill.id;
+                  return (
+                    <div
+                      key={m.id}
+                      className={`agent-skill-pill-wrap ${isActive ? 'active' : ''}`}
+                      onContextMenu={e => {
+                        e.preventDefault();
+                        openSkillEditor(m);
+                      }}
+                    >
+                      <button
+                        type="button"
+                        className={`chip ${isActive ? 'active' : ''}`}
+                        title={`${m.description}（右键或在选中后点 ✎ 可查看与编辑）`}
+                        onClick={() => setSkillMode(m.id)}
+                      >
+                        <span>{m.icon}</span>
+                        <span>{m.name}</span>
+                        {m.isCustomized && (
+                          <span className="agent-skill-custom-dot" title="已自定义修改" />
+                        )}
+                      </button>
+                      {isActive && (
+                        <button
+                          type="button"
+                          className="agent-skill-edit-btn"
+                          title={`查看 / 编辑「${m.name}」详情与提示词`}
+                          aria-label={`编辑${m.name}`}
+                          onClick={() => openSkillEditor(m)}
+                        >
+                          ✎
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+                <button
+                  type="button"
+                  className="chip agent-skill-add-btn"
+                  title="新建自定义技能或导入 GitHub SKILL.md"
+                  onClick={() => openSkillEditor(null)}
+                >
+                  + 新建/导入
+                </button>
+              </div>
             </div>
 
             <div className="agent-ctx-picker" ref={ctxPickerRef}>
@@ -894,8 +989,17 @@ export const AgentView: React.FC<AgentViewProps> = ({ onOpenDream, onOpenSetting
             )}
           </div>
 
-          {/* 底部无边界一体化输入区（方案1布局 + 方案2渐变微光细线） */}
-          <div className="agent-composer">
+          {/* 底部无边界一体化输入区（方案1布局 + 方案2渐变微光可拖拽细线） */}
+          <div className={`agent-composer ${resizingComposer ? 'resizing' : ''}`}>
+            <div
+              className="agent-composer-resizer"
+              role="separator"
+              aria-orientation="horizontal"
+              aria-label="上下拖拽调整输入区高度，双击恢复自动高度"
+              title="上下拖拽调整输入区高度（双击恢复自动高度）"
+              onMouseDown={startComposerResize}
+              onDoubleClick={resetComposerHeight}
+            />
             {linkedDreamIds.length > 0 && (
               <div className="agent-composer-ctx">
                 <span className="agent-composer-ctx-label">📌 聚焦上下文：</span>
