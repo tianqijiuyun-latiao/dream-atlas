@@ -20,6 +20,7 @@ export type SettingsTab = 'appearance' | 'ai' | 'backup' | 'desktop' | 'updater'
 
 export interface SettingsModalProps {
   open: boolean;
+  initialTab?: SettingsTab;
   theme: ThemeId;
   celebrationEnabled: boolean;
   status: VaultStatusDto | null;
@@ -29,6 +30,7 @@ export interface SettingsModalProps {
   updateChecking: boolean;
   lucidPrefs: LucidPrefsDto;
   onClose: () => void;
+  onDesktopPrefsSaved?: (prefs: DesktopPrefsDto) => void;
   onChangeTheme: (t: ThemeId) => void;
   onChangeCelebrationEnabled: (enabled: boolean) => void;
   onBackupSnapshot: () => Promise<void> | void;
@@ -50,6 +52,7 @@ const HOTKEY_PRESETS = ['Alt+Shift+D', 'Ctrl+Shift+D', 'Ctrl+Alt+D', 'Alt+Shift+
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
   open,
+  initialTab = 'appearance',
   theme,
   celebrationEnabled,
   status,
@@ -59,6 +62,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   updateChecking,
   lucidPrefs,
   onClose,
+  onDesktopPrefsSaved,
   onChangeTheme,
   onChangeCelebrationEnabled,
   onBackupSnapshot,
@@ -91,14 +95,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [wdEndpoint, setWdEndpoint] = useState('');
   const [wdUsername, setWdUsername] = useState('');
   const [wdRemotePath, setWdRemotePath] = useState('/DreamAtlas/dream-atlas-vault.daenc');
+  const [wdIncludeMedia, setWdIncludeMedia] = useState(false);
   const [wdPassword, setWdPassword] = useState('');
   const [wdPassphrase, setWdPassphrase] = useState('');
+  const [wdConflictMsg, setWdConflictMsg] = useState<string | null>(null);
   const [wdBusy, setWdBusy] = useState(false);
 
   // Desktop tray & hotkey state
   const [desktopPrefs, setDesktopPrefs] = useState<DesktopPrefsDto>({
     closeToTray: false,
-    zenHotkey: 'Alt+Shift+D'
+    zenHotkey: 'Alt+Shift+D',
+    autostart: false
   });
   const [desktopBusy, setDesktopBusy] = useState(false);
 
@@ -111,17 +118,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       setWdEndpoint(wRes.data.endpoint);
       setWdUsername(wRes.data.username);
       setWdRemotePath(wRes.data.remotePath);
+      setWdIncludeMedia(Boolean(wRes.data.includeMedia));
     }
   };
 
   useEffect(() => {
     if (!open) return;
+    setTab(initialTab);
     setConfirmRestore(null);
     void loadBackupAndSync();
     void bridge.getDesktopPrefs().then(res => {
       if (res.ok && res.data) setDesktopPrefs(res.data);
     });
-  }, [open]);
+  }, [open, initialTab]);
 
   if (!open) return null;
 
@@ -159,7 +168,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       username: wdUsername,
       remotePath: wdRemotePath,
       password: wdPassword || undefined,
-      passphrase: wdPassphrase || undefined
+      passphrase: wdPassphrase || undefined,
+      includeMedia: wdIncludeMedia
     });
     setWdBusy(false);
     if (res.ok && res.data) {
@@ -179,20 +189,26 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     onToast(res.ok && res.data ? res.data : res.error?.message ?? '连接测试失败');
   };
 
-  const handlePushWebDav = async () => {
+  const handlePushWebDav = async (force = false) => {
     setWdBusy(true);
-    const res = await bridge.pushWebDavSync(wdPassphrase || undefined);
+    setWdConflictMsg(null);
+    const res = await bridge.pushWebDavSync(wdPassphrase || undefined, force);
     setWdBusy(false);
     if (res.ok && res.data) {
       await loadBackupAndSync();
       onToast(res.data.message);
     } else {
-      onToast(res.error?.message ?? '加密上传失败');
+      const msg = res.error?.message ?? '加密上传失败';
+      if (msg.startsWith('CONFLICT:')) {
+        setWdConflictMsg(msg.replace(/^CONFLICT:\s*/, ''));
+      }
+      onToast(msg);
     }
   };
 
   const handlePullWebDav = async () => {
     setWdBusy(true);
+    setWdConflictMsg(null);
     const res = await bridge.pullWebDavSync(wdPassphrase || undefined);
     setWdBusy(false);
     if (res.ok && res.data) {
@@ -206,12 +222,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   const handleSaveDesktopPrefs = async () => {
     setDesktopBusy(true);
-    const res = await bridge.saveDesktopPrefs(desktopPrefs.closeToTray, desktopPrefs.zenHotkey);
+    const res = await bridge.saveDesktopPrefs(
+      desktopPrefs.closeToTray,
+      desktopPrefs.zenHotkey,
+      desktopPrefs.autostart
+    );
     setDesktopBusy(false);
     if (res.ok && res.data) {
       setDesktopPrefs(res.data);
+      onDesktopPrefsSaved?.(res.data);
       onToast(
-        `已应用桌面偏好：全局速记热键 ${res.data.zenHotkey}${res.data.closeToTray ? ' · 关闭最小化到托盘' : ''}`
+        `已应用桌面偏好：全局速记热键 ${res.data.zenHotkey}${res.data.closeToTray ? ' · 关闭最小化到托盘' : ''}${res.data.autostart ? ' · 开机自启' : ''}`
       );
     } else {
       onToast(res.error?.message ?? '保存桌面偏好失败');
@@ -557,9 +578,59 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   />
                 </div>
 
+                <label
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 8,
+                    fontSize: 12.5,
+                    marginBottom: 10,
+                    cursor: 'pointer'
+                  }}
+                >
+                  <input
+                    type="checkbox"
+                    checked={wdIncludeMedia}
+                    onChange={e => setWdIncludeMedia(e.target.checked)}
+                  />
+                  <span>同步语音录音与梦境视觉插画（打包为 DAENC02 加密归档，换机完整恢复多媒体）</span>
+                </label>
+
                 {wdCfg?.lastSyncAt && (
                   <div className="muted" style={{ fontSize: 11.5, marginBottom: 8 }}>
                     最近同步：{new Date(wdCfg.lastSyncAt).toLocaleString()} · {wdCfg.lastSyncStatus}
+                  </div>
+                )}
+
+                {wdConflictMsg && (
+                  <div
+                    className="sec-card"
+                    style={{
+                      borderColor: 'rgba(245, 185, 113, 0.48)',
+                      background: 'rgba(245, 185, 113, 0.08)',
+                      marginBottom: 10,
+                      padding: '10px 12px'
+                    }}
+                  >
+                    <div style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--accent-amber)', marginBottom: 6 }}>
+                      ⚠️ 检测到多端版本冲突：{wdConflictMsg}
+                    </div>
+                    <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                      <button
+                        className="btn btn-teal btn-sm"
+                        disabled={wdBusy}
+                        onClick={() => void handlePullWebDav()}
+                      >
+                        ⬇ 先拉取远端恢复本地
+                      </button>
+                      <button
+                        className="btn btn-danger btn-sm"
+                        disabled={wdBusy}
+                        onClick={() => void handlePushWebDav(true)}
+                      >
+                        ⚠️ 强制以本机覆盖远端
+                      </button>
+                    </div>
                   </div>
                 )}
 
@@ -581,7 +652,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <button
                     className="btn btn-primary btn-sm"
                     disabled={wdBusy}
-                    onClick={() => void handlePushWebDav()}
+                    onClick={() => void handlePushWebDav(false)}
                   >
                     ⬆ 加密上传快照
                   </button>
@@ -609,7 +680,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     alignItems: 'center',
                     gap: 8,
                     fontSize: 13,
-                    marginBottom: 12,
+                    marginBottom: 10,
                     cursor: 'pointer'
                   }}
                 >
@@ -621,6 +692,26 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     }
                   />
                   <span>点击窗口关闭按钮时隐藏至系统托盘（右键托盘图标可彻底退出）</span>
+                </label>
+
+                <label
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 8,
+                    fontSize: 13,
+                    marginBottom: 12,
+                    cursor: 'pointer'
+                  }}
+                >
+                  <input
+                    type="checkbox"
+                    checked={desktopPrefs.autostart}
+                    onChange={e =>
+                      setDesktopPrefs(p => ({ ...p, autostart: e.target.checked }))
+                    }
+                  />
+                  <span>开机自动启动 Dream Atlas（写入 Windows 当前用户启动项，配合托盘实现全天候梦境捕捉）</span>
                 </label>
 
                 <div className="muted" style={{ fontSize: 12, marginBottom: 6 }}>

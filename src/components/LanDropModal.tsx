@@ -8,6 +8,7 @@ export interface LanDropModalProps {
   onClose: () => void;
   onRefreshVault: () => Promise<void>;
   onToast: (msg: string) => void;
+  onStatusChange?: (running: boolean) => void;
 }
 
 const POLL_INTERVAL_MS = 2500;
@@ -119,9 +120,11 @@ export const LanDropModal: React.FC<LanDropModalProps> = ({
   open,
   onClose,
   onRefreshVault,
-  onToast
+  onToast,
+  onStatusChange
 }) => {
   const [status, setStatus] = useState<LanDropStatusDto | null>(null);
+  const [selectedIp, setSelectedIp] = useState<string>('');
   const [loading, setLoading] = useState(false);
   const [toggling, setToggling] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -130,6 +133,7 @@ export const LanDropModal: React.FC<LanDropModalProps> = ({
   const prevCountRef = useRef<number | null>(null);
   const onRefreshVaultRef = useRef(onRefreshVault);
   const onToastRef = useRef(onToast);
+  const onStatusChangeRef = useRef(onStatusChange);
 
   useEffect(() => {
     onRefreshVaultRef.current = onRefreshVault;
@@ -138,6 +142,10 @@ export const LanDropModal: React.FC<LanDropModalProps> = ({
   useEffect(() => {
     onToastRef.current = onToast;
   }, [onToast]);
+
+  useEffect(() => {
+    onStatusChangeRef.current = onStatusChange;
+  }, [onStatusChange]);
 
   // Initialize status and auto-start service seamlessly when modal opens
   useEffect(() => {
@@ -164,6 +172,12 @@ export const LanDropModal: React.FC<LanDropModalProps> = ({
       if (statusRes.data.running) {
         prevCountRef.current = statusRes.data.receivedCount;
         setStatus(statusRes.data);
+        setSelectedIp(prev =>
+          prev && statusRes.data?.localIps?.includes(prev)
+            ? prev
+            : statusRes.data?.localIps?.[0] ?? ''
+        );
+        onStatusChangeRef.current?.(true);
         setLoading(false);
         return;
       }
@@ -174,9 +188,12 @@ export const LanDropModal: React.FC<LanDropModalProps> = ({
       if (startRes.ok && startRes.data) {
         prevCountRef.current = startRes.data.receivedCount;
         setStatus(startRes.data);
+        setSelectedIp(startRes.data.localIps?.[0] ?? '');
+        onStatusChangeRef.current?.(startRes.data.running);
       } else {
         prevCountRef.current = statusRes.data.receivedCount;
         setStatus(statusRes.data);
+        onStatusChangeRef.current?.(false);
         setError(startRes.error?.message ?? '启动局域网接收服务失败');
       }
       setLoading(false);
@@ -232,6 +249,14 @@ export const LanDropModal: React.FC<LanDropModalProps> = ({
   if (!open) return null;
 
   const isRunning = Boolean(status?.running);
+  const localIps = status?.localIps && status.localIps.length > 0 ? status.localIps : [];
+  const activeUrl = useMemo(() => {
+    if (!status) return '';
+    if (selectedIp && status.port > 0 && status.pin) {
+      return `http://${selectedIp}:${status.port}/?pin=${status.pin}`;
+    }
+    return status.url;
+  }, [status, selectedIp]);
   const formattedPin = status?.pin
     ? status.pin.replace(/(\d{3})(?=\d)/g, '$1 ')
     : '------';
@@ -253,12 +278,18 @@ export const LanDropModal: React.FC<LanDropModalProps> = ({
 
     prevCountRef.current = res.data.receivedCount;
     setStatus(res.data);
+    if (res.data.localIps?.length) {
+      setSelectedIp(prev =>
+        prev && res.data?.localIps?.includes(prev) ? prev : res.data?.localIps?.[0] ?? ''
+      );
+    }
+    onStatusChangeRef.current?.(res.data.running);
     onToast(res.data.running ? '📡 局域网接收服务已开启' : '⏹ 已停止局域网监听');
   };
 
   const handleCopyUrl = async () => {
-    if (!status?.url) return;
-    const ok = await copyTextToClipboard(status.url);
+    if (!activeUrl) return;
+    const ok = await copyTextToClipboard(activeUrl);
     if (!ok) {
       onToast('复制失败，请手动选中链接复制');
       return;
@@ -371,7 +402,7 @@ export const LanDropModal: React.FC<LanDropModalProps> = ({
                     margin: '0 auto'
                   }}
                 >
-                  <QrCodeSvg value={status.url} />
+                  <QrCodeSvg value={activeUrl} />
                 </div>
 
                 <div
@@ -449,12 +480,31 @@ export const LanDropModal: React.FC<LanDropModalProps> = ({
                     </span>
                   )}
                 </div>
+                {localIps.length > 1 && (
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8 }}>
+                    <span className="muted" style={{ fontSize: 11.5, whiteSpace: 'nowrap' }}>
+                      网卡 IP（多网卡/VPN 时可切换）：
+                    </span>
+                    <select
+                      className="input"
+                      style={{ flex: 1, fontFamily: 'var(--font-mono)', fontSize: 12 }}
+                      value={selectedIp || localIps[0]}
+                      onChange={e => setSelectedIp(e.target.value)}
+                    >
+                      {localIps.map(ip => (
+                        <option key={ip} value={ip}>
+                          {ip}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                   <input
                     type="text"
                     readOnly
                     className="input"
-                    value={status.url}
+                    value={activeUrl}
                     onFocus={e => e.currentTarget.select()}
                     style={{
                       flex: 1,

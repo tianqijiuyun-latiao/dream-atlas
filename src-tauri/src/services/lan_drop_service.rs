@@ -41,6 +41,7 @@ struct RunningServer {
     port: u16,
     url: String,
     pin: String,
+    local_ips: Vec<String>,
     received_count: Arc<AtomicU64>,
     stop_flag: Arc<AtomicBool>,
     shutdown_tx: Option<oneshot::Sender<()>>,
@@ -72,6 +73,7 @@ impl LanDropManager {
                     pin: srv.pin.clone(),
                     port: srv.port,
                     received_count: srv.received_count.load(Ordering::Relaxed),
+                    local_ips: srv.local_ips.clone(),
                 };
             }
         }
@@ -81,6 +83,7 @@ impl LanDropManager {
             pin: String::new(),
             port: 0,
             received_count: 0,
+            local_ips: detect_all_local_ipv4s(None),
         }
     }
 
@@ -98,6 +101,7 @@ impl LanDropManager {
                         pin: srv.pin.clone(),
                         port: srv.port,
                         received_count: srv.received_count.load(Ordering::Relaxed),
+                        local_ips: srv.local_ips.clone(),
                     });
                 }
             }
@@ -111,7 +115,12 @@ impl LanDropManager {
             .map_err(|e| AppError::Io(format!("获取监听端口失败: {e}")))?
             .port();
 
-        let lan_ip = detect_local_lan_ip().unwrap_or_else(|| "127.0.0.1".to_string());
+        let primary_ip = detect_local_lan_ip();
+        let local_ips = detect_all_local_ipv4s(primary_ip.as_deref());
+        let lan_ip = local_ips
+            .first()
+            .cloned()
+            .unwrap_or_else(|| "127.0.0.1".to_string());
         let pin = generate_6_digit_pin();
         let url = format!("http://{lan_ip}:{port}/?pin={pin}");
 
@@ -154,6 +163,7 @@ impl LanDropManager {
             pin: pin.clone(),
             port,
             received_count: 0,
+            local_ips: local_ips.clone(),
         };
 
         if let Ok(mut guard) = self.inner.lock() {
@@ -161,6 +171,7 @@ impl LanDropManager {
                 port,
                 url,
                 pin,
+                local_ips,
                 received_count,
                 stop_flag,
                 shutdown_tx: Some(tx),
@@ -185,6 +196,7 @@ impl LanDropManager {
             pin: String::new(),
             port: 0,
             received_count: 0,
+            local_ips: Vec::new(),
         }
     }
 }
@@ -200,6 +212,81 @@ fn detect_local_lan_ip() -> Option<String> {
     } else {
         Some(ip.to_string())
     }
+}
+
+fn is_usable_lan_ipv4(ip: &std::net::Ipv4Addr) -> bool {
+    !ip.is_loopback() && !ip.is_link_local() && !ip.is_unspecified() && !ip.is_multicast()
+}
+
+fn is_rfc1918_private(ip: &std::net::Ipv4Addr) -> bool {
+    let [a, b, ..] = ip.octets();
+    a == 192 && b == 168 || a == 10 || (a == 172 && (16..=31).contains(&b))
+}
+
+fn detect_all_local_ipv4s(primary: Option<&str>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut push_ip = |s: &str| {
+        if let Ok(ip) = s.trim().parse::<std::net::Ipv4Addr>() {
+            if is_usable_lan_ipv4(&ip) {
+                let norm = ip.to_string();
+                if !out.contains(&norm) {
+                    out.push(norm);
+                }
+            }
+        }
+    };
+
+    if let Some(p) = primary {
+        push_ip(p);
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        if let Ok(output) = std::process::Command::new("ipconfig")
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+        {
+            let text = String::from_utf8_lossy(&output.stdout);
+            for line in text.lines() {
+                if !(line.contains("IPv4") || line.contains("IP Address")) {
+                    continue;
+                }
+                if let Some((_, rhs)) = line.split_once(':') {
+                    let cand = rhs.trim().trim_end_matches("(Preferred)").trim();
+                    push_ip(cand);
+                }
+            }
+        }
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        if let Ok(output) = std::process::Command::new("hostname").arg("-I").output() {
+            let text = String::from_utf8_lossy(&output.stdout);
+            for token in text.split_whitespace() {
+                push_ip(token);
+            }
+        }
+    }
+
+    // 主出口 IP 保持首位，其余优先排私有局域网段
+    if out.len() > 1 {
+        let first = out.remove(0);
+        out.sort_by_key(|s| {
+            let priv_rank = s
+                .parse::<std::net::Ipv4Addr>()
+                .map(|ip| if is_rfc1918_private(&ip) { 0 } else { 1 })
+                .unwrap_or(2);
+            (priv_rank, s.clone())
+        });
+        out.insert(0, first);
+    }
+    if out.is_empty() {
+        out.push("127.0.0.1".to_string());
+    }
+    out
 }
 
 fn generate_6_digit_pin() -> String {

@@ -17,6 +17,7 @@ import {
 import { createInitialVaultState } from '../../services/seedData';
 import { DreamRecordDto, ThemeId, UpdateProgressEvent, VaultState } from '../../types/domain';
 import { AppSliceCreator, VaultSlice } from './types';
+import { LUCID_PREFS_KEY, loadLucidPrefsLocal, saveLucidPrefsLocal } from './updaterSlice';
 
 const pendingSaveTimers = new Map<string, number>();
 const pendingSavePayloads = new Map<string, { dream: DreamRecordDto; syncEntities: boolean }>();
@@ -58,14 +59,31 @@ export const createVaultSlice: AppSliceCreator<VaultSlice> = (set, get) => ({
 
   initApp: async () => {
     const unlisteners: UnlistenFn[] = [];
-    const [bootRes, statusRes, aiRes, provRes, updCfgRes] = await Promise.all([
+    const [bootRes, statusRes, aiRes, provRes, updCfgRes, desktopRes, lucidRes, lanRes] = await Promise.all([
       bridge.bootstrapVault(),
       bridge.getVaultStatus(),
       bridge.getAiConfig(),
       bridge.listProviders(),
-      bridge.getUpdateConfig()
+      bridge.getUpdateConfig(),
+      bridge.getDesktopPrefs(),
+      bridge.getLucidPrefs(),
+      bridge.getLanDropStatus()
     ]);
     const loadedUpdCfg = updCfgRes.ok && updCfgRes.data ? updCfgRes.data : null;
+    const loadedLanRunning = Boolean(lanRes.ok && lanRes.data?.running);
+    const loadedDesktopPrefs =
+      desktopRes.ok && desktopRes.data
+        ? desktopRes.data
+        : { closeToTray: false, zenHotkey: 'Alt+Shift+D', autostart: false };
+
+    let resolvedLucidPrefs = get().lucidPrefs;
+    if (lucidRes.ok && lucidRes.data) {
+      resolvedLucidPrefs = lucidRes.data;
+      saveLucidPrefsLocal(resolvedLucidPrefs);
+    } else if (isTauriRuntime() && typeof window !== 'undefined' && window.localStorage.getItem(LUCID_PREFS_KEY)) {
+      resolvedLucidPrefs = loadLucidPrefsLocal();
+      void bridge.saveLucidPrefs(resolvedLucidPrefs);
+    }
 
     if (bootRes.ok && bootRes.data) {
       const normalizedBoot: VaultState = {
@@ -82,6 +100,9 @@ export const createVaultSlice: AppSliceCreator<VaultSlice> = (set, get) => ({
         aiConfig: aiRes.ok && aiRes.data ? aiRes.data : null,
         providers: provRes.ok && provRes.data ? provRes.data : [],
         updateConfig: loadedUpdCfg,
+        desktopPrefs: loadedDesktopPrefs,
+        lucidPrefs: resolvedLucidPrefs,
+        lanDropRunning: loadedLanRunning,
         locked: Boolean(statusRes.ok && statusRes.data?.hasPinLock),
         ready: true
       });
@@ -90,6 +111,9 @@ export const createVaultSlice: AppSliceCreator<VaultSlice> = (set, get) => ({
       set({
         providers: provRes.ok && provRes.data ? provRes.data : [],
         updateConfig: loadedUpdCfg,
+        desktopPrefs: loadedDesktopPrefs,
+        lucidPrefs: resolvedLucidPrefs,
+        lanDropRunning: loadedLanRunning,
         ready: true
       });
       get().toast(bootRes.error?.message ?? '初始化本地数据库失败');
@@ -138,11 +162,11 @@ export const createVaultSlice: AppSliceCreator<VaultSlice> = (set, get) => ({
       if (elapsedMin >= Math.max(15, prefs.intervalMinutes)) {
         lastRealityCheckAt = Date.now();
         const pinned = prefs.pinnedSigns[0];
-        get().toast(
-          pinned
-            ? `🌀 现实检验提醒（关注梦兆：${pinned}）：环顾四周、数一数手指并确认当前是否在做梦`
-            : '🌀 现实检验提醒：看看双手、重读一次文字，确认此刻是否处于梦境'
-        );
+        const msg = pinned
+          ? `🌀 现实检验提醒（关注梦兆：${pinned}）：环顾四周、数一数手指并确认当前是否在做梦`
+          : '🌀 现实检验提醒：看看双手、重读一次文字，确认此刻是否处于梦境';
+        get().toast(msg);
+        void bridge.sendDesktopNotification('Dream Atlas · 清醒梦现实检验', msg);
       }
     }, 60_000);
 

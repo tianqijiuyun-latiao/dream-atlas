@@ -2309,7 +2309,7 @@ body[data-theme="morning"] .editor-focus-overlay {
   flex-wrap: wrap;
 }
 .agent-notice-banner {
-  margin: 12px 20px 0;
+  margin: 12px 20px 12px;
   padding: 12px 14px;
   border-radius: var(--radius-md);
   border: 1px solid rgba(245, 185, 113, 0.42);
@@ -2329,10 +2329,10 @@ body[data-theme="morning"] .editor-focus-overlay {
   gap: 14px;
 }
 .agent-empty-state {
-  margin: auto;
+  margin: 16px auto auto;
   max-width: 640px;
   text-align: center;
-  padding: 24px 12px;
+  padding: 28px 16px;
 }
 .agent-empty-icon {
   font-size: 36px;

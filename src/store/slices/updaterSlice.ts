@@ -1,6 +1,12 @@
 import { bridge, isTauriRuntime } from '../../services/bridge';
-import { LucidPrefsDto } from '../../types/domain';
+import { DesktopPrefsDto, LucidPrefsDto } from '../../types/domain';
 import { AppSliceCreator, UpdaterSlice } from './types';
+
+export const DEFAULT_DESKTOP_PREFS: DesktopPrefsDto = {
+  closeToTray: false,
+  zenHotkey: 'Alt+Shift+D',
+  autostart: false
+};
 
 export const LUCID_PREFS_KEY = 'dream_atlas_lucid_prefs_v1';
 export const DEFAULT_LUCID_PREFS: LucidPrefsDto = {
@@ -52,8 +58,10 @@ export const createUpdaterSlice: AppSliceCreator<UpdaterSlice> = (set, get) => (
   updateError: null,
 
   lanDropOpen: false,
+  lanDropRunning: false,
   storyBibleSeriesId: null,
   lucidPrefs: loadLucidPrefsLocal(),
+  desktopPrefs: DEFAULT_DESKTOP_PREFS,
 
   loadUpdateConfig: async () => {
     const res = await bridge.getUpdateConfig();
@@ -185,13 +193,22 @@ export const createUpdaterSlice: AppSliceCreator<UpdaterSlice> = (set, get) => (
     set({ lanDropOpen: open });
   },
 
+  setLanDropRunning: running => {
+    set({ lanDropRunning: running });
+  },
+
   setStoryBibleSeriesId: seriesId => {
     set({ storyBibleSeriesId: seriesId });
+  },
+
+  setDesktopPrefs: prefs => {
+    set({ desktopPrefs: prefs });
   },
 
   saveLucidPrefs: prefs => {
     saveLucidPrefsLocal(prefs);
     set({ lucidPrefs: prefs });
+    void bridge.saveLucidPrefs(prefs);
   },
 
   togglePinnedDreamSign: label => {
@@ -205,6 +222,7 @@ export const createUpdaterSlice: AppSliceCreator<UpdaterSlice> = (set, get) => (
     const nextPrefs = { ...prev, pinnedSigns: nextSigns };
     saveLucidPrefsLocal(nextPrefs);
     set({ lucidPrefs: nextPrefs });
+    void bridge.saveLucidPrefs(nextPrefs);
     get().toast(exists ? `已取消钉选梦兆「${clean}」` : `已钉选「${clean}」为清醒梦现实检验锚点`);
   }
 });

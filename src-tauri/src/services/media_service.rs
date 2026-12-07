@@ -19,7 +19,7 @@ fn vault_media_dir(db: &Database) -> PathBuf {
     base.join("media").join("images")
 }
 
-fn resolve_safe_media_path(db: &Database, rel_path: &str) -> AppResult<PathBuf> {
+pub(crate) fn resolve_safe_media_path(db: &Database, rel_path: &str) -> AppResult<PathBuf> {
     let clean = rel_path.trim().replace('\\', "/");
     if clean.is_empty() || clean.contains("..") || !clean.starts_with("media/images/") {
         return Err(AppError::Validation("非法的本地图像相对路径".into()));

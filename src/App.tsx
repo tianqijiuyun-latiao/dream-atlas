@@ -96,6 +96,7 @@ export const App: React.FC = () => {
     importOpen,
     searchOpen,
     settingsOpen,
+    settingsInitialTab,
     publishDreamId,
     posterDreamId,
     exportMode,
@@ -110,8 +111,10 @@ export const App: React.FC = () => {
     updateError,
     updateModalOpen,
     lanDropOpen,
+    lanDropRunning,
     storyBibleSeriesId,
-    lucidPrefs
+    lucidPrefs,
+    desktopPrefs
   } = useVaultStore(
     useShallow(s => ({
       vault: s.vault,
@@ -127,6 +130,7 @@ export const App: React.FC = () => {
       importOpen: s.importOpen,
       searchOpen: s.searchOpen,
       settingsOpen: s.settingsOpen,
+      settingsInitialTab: s.settingsInitialTab,
       publishDreamId: s.publishDreamId,
       posterDreamId: s.posterDreamId,
       exportMode: s.exportMode,
@@ -141,8 +145,10 @@ export const App: React.FC = () => {
       updateError: s.updateError,
       updateModalOpen: s.updateModalOpen,
       lanDropOpen: s.lanDropOpen,
+      lanDropRunning: s.lanDropRunning,
       storyBibleSeriesId: s.storyBibleSeriesId,
-      lucidPrefs: s.lucidPrefs
+      lucidPrefs: s.lucidPrefs,
+      desktopPrefs: s.desktopPrefs
     }))
   );
   const actions = useVaultStore.getState();
@@ -219,6 +225,7 @@ export const App: React.FC = () => {
         updateAvailable={Boolean(updateCheck?.hasUpdate)}
         updateVersion={updateCheck?.latestVersion}
         updateChannel={updateConfig?.channel}
+        zenHotkey={desktopPrefs.zenHotkey}
         onOpenSearch={() => actions.setSearchOpen(true)}
         onOpenZen={() => actions.setZenOpen(true)}
         onOpenUpdate={() => actions.setUpdateModalOpen(true)}
@@ -236,6 +243,7 @@ export const App: React.FC = () => {
           theme={vault.theme}
           aiMode={vault.aiMode}
           activeProviderName={activeProviderName}
+          lanDropRunning={lanDropRunning}
           onSwitchPage={p => {
             actions.setAtlasFocusNode(null);
             actions.setPage(p);
@@ -350,7 +358,7 @@ export const App: React.FC = () => {
                   celebratedMilestones={vault.celebratedMilestones ?? []}
                   pinnedSigns={lucidPrefs.pinnedSigns}
                   onTogglePinSign={label => actions.togglePinnedDreamSign(label)}
-                  onOpenLucidSettings={() => actions.setSettingsOpen(true)}
+                  onOpenLucidSettings={() => actions.setSettingsOpen(true, 'desktop')}
                   onOpenExport={mode => actions.setExportMode(mode)}
                   onToast={actions.toast}
                 />
@@ -444,6 +452,7 @@ export const App: React.FC = () => {
         {settingsOpen && (
           <SettingsModal
             open={settingsOpen}
+            initialTab={settingsInitialTab}
             theme={vault.theme}
             celebrationEnabled={vault.celebrationEnabled ?? true}
             status={status}
@@ -453,6 +462,7 @@ export const App: React.FC = () => {
             updateChecking={updateChecking}
             lucidPrefs={lucidPrefs}
             onClose={() => actions.setSettingsOpen(false)}
+            onDesktopPrefsSaved={actions.setDesktopPrefs}
             onChangeTheme={theme => void actions.setTheme(theme)}
             onChangeCelebrationEnabled={enabled => void actions.setCelebrationEnabled(enabled)}
             onBackupSnapshot={() => actions.backupSnapshot()}
@@ -501,6 +511,7 @@ export const App: React.FC = () => {
             onClose={() => actions.setLanDropOpen(false)}
             onRefreshVault={() => actions.refreshVault()}
             onToast={actions.toast}
+            onStatusChange={actions.setLanDropRunning}
           />
         )}
 

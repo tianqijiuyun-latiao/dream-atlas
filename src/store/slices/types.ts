@@ -14,6 +14,7 @@ import {
   AiProviderDto,
   AiProviderSaveInput,
   AiSaveConfigInput,
+  DesktopPrefsDto,
   DreamRecordDto,
   EntityType,
   LucidPrefsDto,
@@ -218,8 +219,10 @@ export interface UpdaterSlice {
   updateError: string | null;
 
   lanDropOpen: boolean;
+  lanDropRunning: boolean;
   storyBibleSeriesId: string | null;
   lucidPrefs: LucidPrefsDto;
+  desktopPrefs: DesktopPrefsDto;
 
   loadUpdateConfig: () => Promise<void>;
   saveUpdateConfig: (channel: UpdateChannel, autoCheck: boolean) => Promise<void>;
@@ -231,7 +234,9 @@ export interface UpdaterSlice {
   skipLatestUpdateVersion: () => Promise<void>;
 
   setLanDropOpen: (open: boolean) => void;
+  setLanDropRunning: (running: boolean) => void;
   setStoryBibleSeriesId: (seriesId: string | null) => void;
+  setDesktopPrefs: (prefs: DesktopPrefsDto) => void;
   saveLucidPrefs: (prefs: LucidPrefsDto) => void;
   togglePinnedDreamSign: (label: string) => void;
 }

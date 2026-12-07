@@ -16,6 +16,7 @@ interface SidebarProps {
   theme: ThemeId;
   aiMode: AiMode;
   activeProviderName?: string;
+  lanDropRunning?: boolean;
   onSwitchPage: (page: NavPage) => void;
   onOpenZen: () => void;
   onOpenLanDrop?: () => void;
@@ -37,6 +38,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   theme,
   aiMode,
   activeProviderName,
+  lanDropRunning = false,
   onSwitchPage,
   onOpenZen,
   onOpenLanDrop,
@@ -83,8 +85,24 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </button>
         </div>
         {onOpenLanDrop && (
-          <button className="btn btn-sm" onClick={onOpenLanDrop} style={{ justifyContent: 'center' }}>
-            📱 手机扫码速记 (局域网)
+          <button
+            className="btn btn-sm"
+            onClick={onOpenLanDrop}
+            style={{ justifyContent: lanDropRunning ? 'space-between' : 'center' }}
+          >
+            <span>📱 手机扫码速记 (局域网)</span>
+            {lanDropRunning && (
+              <span
+                style={{
+                  fontSize: 10.5,
+                  fontWeight: 600,
+                  color: 'var(--accent-teal)',
+                  textShadow: '0 0 8px rgba(56, 226, 199, 0.55)'
+                }}
+              >
+                ● 监听中
+              </span>
+            )}
           </button>
         )}
         <button className="btn search-trigger" onClick={onOpenSearch}>

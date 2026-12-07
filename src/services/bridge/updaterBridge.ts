@@ -2,6 +2,7 @@ import {
   DesktopPrefsDto,
   IpcEnvelope,
   LanDropStatusDto,
+  LucidPrefsDto,
   UpdateAssetDto,
   UpdateChannel,
   UpdateCheckResultDto,
@@ -98,7 +99,9 @@ export const updaterBridge = {
         hasPassword: false,
         hasPassphrase: false,
         lastSyncAt: null,
-        lastSyncStatus: null
+        lastSyncStatus: null,
+        includeMedia: false,
+        lastRemoteEtag: null
       });
     }
     return invokeCommand<WebDavConfigDto>('cmd_webdav_get_config');
@@ -111,6 +114,7 @@ export const updaterBridge = {
     remotePath: string;
     password?: string;
     passphrase?: string;
+    includeMedia?: boolean;
   }): Promise<IpcEnvelope<WebDavConfigDto>> {
     if (!isTauriRuntime()) {
       return updaterBridge.getWebDavConfig();
@@ -121,7 +125,8 @@ export const updaterBridge = {
       username: input.username,
       remotePath: input.remotePath,
       password: input.password ?? null,
-      passphrase: input.passphrase ?? null
+      passphrase: input.passphrase ?? null,
+      includeMedia: input.includeMedia ?? null
     });
   },
 
@@ -132,12 +137,13 @@ export const updaterBridge = {
     return invokeCommand<string>('cmd_webdav_test');
   },
 
-  pushWebDavSync(passphrase?: string): Promise<IpcEnvelope<WebDavSyncResultDto>> {
+  pushWebDavSync(passphrase?: string, force = false): Promise<IpcEnvelope<WebDavSyncResultDto>> {
     if (!isTauriRuntime()) {
       return errEnvelope('VALIDATION', '请在桌面端使用端到端加密同步');
     }
     return invokeCommand<WebDavSyncResultDto>('cmd_webdav_push', {
-      passphrase: passphrase ?? null
+      passphrase: passphrase ?? null,
+      force
     });
   },
 
@@ -152,16 +158,24 @@ export const updaterBridge = {
 
   getDesktopPrefs(): Promise<IpcEnvelope<DesktopPrefsDto>> {
     if (!isTauriRuntime()) {
-      return okEnvelope({ closeToTray: false, zenHotkey: 'Alt+Shift+D' });
+      return okEnvelope({ closeToTray: false, zenHotkey: 'Alt+Shift+D', autostart: false });
     }
     return invokeCommand<DesktopPrefsDto>('cmd_desktop_get_prefs');
   },
 
-  saveDesktopPrefs(closeToTray: boolean, zenHotkey: string): Promise<IpcEnvelope<DesktopPrefsDto>> {
+  saveDesktopPrefs(
+    closeToTray: boolean,
+    zenHotkey: string,
+    autostart = false
+  ): Promise<IpcEnvelope<DesktopPrefsDto>> {
     if (!isTauriRuntime()) {
-      return okEnvelope({ closeToTray, zenHotkey });
+      return okEnvelope({ closeToTray, zenHotkey, autostart });
     }
-    return invokeCommand<DesktopPrefsDto>('cmd_desktop_save_prefs', { closeToTray, zenHotkey });
+    return invokeCommand<DesktopPrefsDto>('cmd_desktop_save_prefs', {
+      closeToTray,
+      zenHotkey,
+      autostart
+    });
   },
 
   getLanDropStatus(): Promise<IpcEnvelope<LanDropStatusDto>> {
@@ -171,7 +185,8 @@ export const updaterBridge = {
         url: 'http://192.168.1.100:54321/?pin=482910',
         pin: '482910',
         port: 0,
-        receivedCount: 0
+        receivedCount: 0,
+        localIps: ['192.168.1.100']
       });
     }
     return invokeCommand<LanDropStatusDto>('cmd_lan_drop_status');
@@ -184,7 +199,8 @@ export const updaterBridge = {
         url: 'http://192.168.1.100:54321/?pin=482910',
         pin: '482910',
         port: 54321,
-        receivedCount: 0
+        receivedCount: 0,
+        localIps: ['192.168.1.100']
       });
     }
     return invokeCommand<LanDropStatusDto>('cmd_lan_drop_start');
@@ -195,5 +211,33 @@ export const updaterBridge = {
       return updaterBridge.getLanDropStatus();
     }
     return invokeCommand<LanDropStatusDto>('cmd_lan_drop_stop');
+  },
+
+  getLucidPrefs(): Promise<IpcEnvelope<LucidPrefsDto | null>> {
+    if (!isTauriRuntime()) {
+      return okEnvelope(null);
+    }
+    return invokeCommand<LucidPrefsDto | null>('cmd_lucid_get_prefs');
+  },
+
+  saveLucidPrefs(prefs: LucidPrefsDto): Promise<IpcEnvelope<LucidPrefsDto>> {
+    if (!isTauriRuntime()) {
+      return okEnvelope(prefs);
+    }
+    return invokeCommand<LucidPrefsDto>('cmd_lucid_save_prefs', { prefs });
+  },
+
+  sendDesktopNotification(title: string, body: string): Promise<IpcEnvelope<void>> {
+    if (!isTauriRuntime()) {
+      if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted') {
+        try {
+          new Notification(title, { body });
+        } catch {
+          // ignore
+        }
+      }
+      return okEnvelope(undefined);
+    }
+    return invokeCommand<void>('cmd_desktop_notify', { title, body });
   }
 };

@@ -779,6 +779,8 @@ export interface WebDavConfigDto {
   hasPassphrase: boolean;
   lastSyncAt?: string | null;
   lastSyncStatus?: string | null;
+  includeMedia?: boolean;
+  lastRemoteEtag?: string | null;
 }
 
 export interface WebDavSyncResultDto {
@@ -792,6 +794,7 @@ export interface WebDavSyncResultDto {
 export interface DesktopPrefsDto {
   closeToTray: boolean;
   zenHotkey: string;
+  autostart: boolean;
 }
 
 export interface LanDropStatusDto {
@@ -800,6 +803,7 @@ export interface LanDropStatusDto {
   pin: string;
   port: number;
   receivedCount: number;
+  localIps?: string[];
 }
 
 export interface DreamMediaDto {

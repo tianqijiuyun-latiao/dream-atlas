@@ -2,7 +2,7 @@ use crate::core::zip_util::build_zip_stored;
 use crate::db::Database;
 use crate::error::{AppError, AppResult};
 use crate::models::{SeriesBibleEntryDto, SeriesBibleUpsertInput};
-use crate::services::vault_service;
+use crate::services::{media_service, vault_service};
 use chrono::Utc;
 use rusqlite::params;
 use std::path::Path;
@@ -144,10 +144,30 @@ struct BookChapter {
     body_html: String,
 }
 
+struct EmbeddedImage {
+    id: String,
+    href: String,
+    mime_type: &'static str,
+    is_cover_image: bool,
+    bytes: Vec<u8>,
+}
+
+fn infer_image_mime_and_ext(rel_path: &str) -> (&'static str, &'static str) {
+    let lower = rel_path.to_ascii_lowercase();
+    if lower.ends_with(".jpg") || lower.ends_with(".jpeg") {
+        ("image/jpeg", "jpg")
+    } else if lower.ends_with(".webp") {
+        ("image/webp", "webp")
+    } else {
+        ("image/png", "png")
+    }
+}
+
 fn prepare_series_book(
     db: &Database,
     series_id: &str,
-) -> AppResult<(String, String, Vec<BookChapter>)> {
+    embed_media: bool,
+) -> AppResult<(String, String, Vec<BookChapter>, Vec<EmbeddedImage>)> {
     let state = vault_service::load_vault_state(db)?;
     let series = state
         .series
@@ -164,6 +184,8 @@ fn prepare_series_book(
     dreams.sort_by(|a, b| a.era_order.cmp(&b.era_order));
 
     let mut chapters = Vec::new();
+    let mut embedded_images: Vec<EmbeddedImage> = Vec::new();
+    let mut cover_assigned = false;
 
     // 章节 0: 设定圣经（世界法则 / 伏笔 / 核心地点与人物志）
     if !bible.is_empty() || !series.world_setting.trim().is_empty() {
@@ -201,10 +223,58 @@ fn prepare_series_book(
         } else {
             d.title.clone()
         };
+
+        let mut cover_html = String::new();
+        let mut storyboard_html = String::new();
+        if embed_media {
+            if let Ok(media_items) = media_service::list_dream_media(db, &d.id) {
+                for m in media_items {
+                    let Ok(full_path) = media_service::resolve_safe_media_path(db, &m.rel_path) else {
+                        continue;
+                    };
+                    let Ok(bytes) = std::fs::read(&full_path) else {
+                        continue;
+                    };
+                    let (mime_type, ext) = infer_image_mime_and_ext(&m.rel_path);
+                    let href = format!("images/{}.{ext}", m.id);
+                    let is_cover_image = m.kind == "cover" && !cover_assigned;
+                    if is_cover_image {
+                        cover_assigned = true;
+                    }
+                    let caption = if m.kind == "cover" {
+                        format!("《{}》梦境视觉封面", title)
+                    } else if let Some(no) = m.panel_no {
+                        format!("第 {no} 镜分镜插画")
+                    } else {
+                        "梦境插画".to_string()
+                    };
+                    let figure = format!(
+                        "<figure class=\"dream-figure\"><img src=\"{}\" alt=\"{}\"/><figcaption>{}</figcaption></figure>\n",
+                        xml_escape(&href),
+                        xml_escape(&caption),
+                        xml_escape(&caption)
+                    );
+                    if m.kind == "cover" {
+                        cover_html.push_str(&figure);
+                    } else {
+                        storyboard_html.push_str(&figure);
+                    }
+                    embedded_images.push(EmbeddedImage {
+                        id: m.id,
+                        href,
+                        mime_type,
+                        is_cover_image,
+                        bytes,
+                    });
+                }
+            }
+        }
+
         let mut body = format!(
-            "<p class=\"meta\">时间：{} · 清醒度：{}/5</p>\n{}",
+            "<p class=\"meta\">时间：{} · 清醒度：{}/5</p>\n{}{}",
             xml_escape(&d.era_label),
             d.lucidity_score,
+            cover_html,
             text_to_paragraphs(&d.raw_content)
         );
         for nov in &d.novel_chapters {
@@ -213,6 +283,10 @@ fn prepare_series_book(
                 xml_escape(&nov.title),
                 text_to_paragraphs(&nov.body)
             ));
+        }
+        if !storyboard_html.is_empty() {
+            body.push_str("<h3>分镜视觉画板</h3>\n");
+            body.push_str(&storyboard_html);
         }
         chapters.push(BookChapter {
             file_name: format!("chap_{:02}.xhtml", idx + 1),
@@ -229,11 +303,12 @@ fn prepare_series_book(
         });
     }
 
-    Ok((series.name.clone(), series.world_setting.clone(), chapters))
+    Ok((series.name.clone(), series.world_setting.clone(), chapters, embedded_images))
 }
 
 pub fn build_series_epub_bytes(db: &Database, series_id: &str) -> AppResult<Vec<u8>> {
-    let (series_title, _desc, chapters) = prepare_series_book(db, series_id)?;
+    let (series_title, _desc, chapters, embedded_images) =
+        prepare_series_book(db, series_id, true)?;
     let uuid = uuid::Uuid::new_v4();
     let now = Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
 
@@ -252,6 +327,9 @@ h1 { font-size: 1.5em; margin-bottom: 0.6em; border-bottom: 1px solid #cbd5e1; p
 h2 { font-size: 1.15em; margin-top: 1.4em; color: #334155; }
 p { text-indent: 2em; margin: 0.7em 0; }
 p.meta, p.intro { text-indent: 0; color: #64748b; font-size: 0.9em; }
+figure.dream-figure { margin: 1.2em 0; text-align: center; page-break-inside: avoid; }
+figure.dream-figure img { max-width: 100%; height: auto; border-radius: 6px; }
+figure.dream-figure figcaption { font-size: 0.85em; color: #64748b; margin-top: 0.4em; }
 "#
     .as_bytes()
     .to_vec();
@@ -262,6 +340,22 @@ p.meta, p.intro { text-indent: 0; color: #64748b; font-size: 0.9em; }
     let mut spine_items = String::new();
     let mut nav_links = String::new();
     let mut xhtml_files: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut image_files: Vec<(String, Vec<u8>)> = Vec::new();
+
+    for img in embedded_images {
+        let cover_attr = if img.is_cover_image {
+            " properties=\"cover-image\""
+        } else {
+            ""
+        };
+        manifest_items.push_str(&format!(
+            "    <item id=\"img_{}\" href=\"{}\" media-type=\"{}\"{cover_attr}/>\n",
+            xml_escape(&img.id),
+            xml_escape(&img.href),
+            img.mime_type
+        ));
+        image_files.push((format!("OEBPS/{}", img.href), img.bytes));
+    }
 
     for (i, ch) in chapters.iter().enumerate() {
         let item_id = format!("item_{i}");
@@ -344,6 +438,7 @@ p.meta, p.intro { text-indent: 0; color: #64748b; font-size: 0.9em; }
         ("OEBPS/nav.xhtml".into(), nav_xhtml.into_bytes()),
     ];
     owned_entries.extend(xhtml_files);
+    owned_entries.extend(image_files);
 
     let refs: Vec<(&str, &[u8])> = owned_entries
         .iter()
@@ -379,7 +474,7 @@ pub fn export_series_book_html_to_file(
     if clean_path.is_empty() {
         return Err(AppError::Validation("导出路径不能为空".into()));
     }
-    let (series_title, series_desc, chapters) = prepare_series_book(db, series_id)?;
+    let (series_title, series_desc, chapters, _) = prepare_series_book(db, series_id, false)?;
     let sections = chapters
         .iter()
         .map(|ch| format!("<section class=\"chapter\"><h1>{}</h1>{}</section>", xml_escape(&ch.title), ch.body_html))
@@ -429,6 +524,7 @@ pub fn export_series_book_html_to_file(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::zip_util::read_zip_stored;
 
     #[test]
     fn series_bible_crud_and_epub3_zip_layout_work() {
@@ -457,5 +553,58 @@ mod tests {
         assert_eq!(&epub[30..38], b"mimetype");
         assert_eq!(&epub[38..58], b"application/epub+zip");
         assert!(epub.len() > 1200);
+    }
+
+    #[test]
+    fn epub3_embeds_dream_media_artwork_when_present() {
+        let tmp = std::env::temp_dir().join(format!(
+            "dream_atlas_epub_media_test_{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let db = Database::open(&tmp).expect("open disk db");
+        let img_dir = tmp.join("media").join("images");
+        std::fs::create_dir_all(&img_dir).unwrap();
+        let png_stub = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR";
+        std::fs::write(img_dir.join("med_epub_cover.png"), png_stub).unwrap();
+
+        let state = vault_service::load_vault_state(&db).unwrap();
+        let target_dream = state.dreams.iter().find(|d| d.series_id.as_deref() == Some("s1")).unwrap();
+        let now = Utc::now().to_rfc3339();
+        db.with_tx(|tx| {
+            tx.execute(
+                "INSERT INTO dream_media(id, dream_id, kind, panel_no, prompt, rel_path, provider_name, model_name, created_at)
+                 VALUES (?1, ?2, 'cover', NULL, 'Glass station cover', 'media/images/med_epub_cover.png', 'test', 'flux', ?3)",
+                params!["med_epub_cover", target_dream.id, now],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+        let epub = build_series_epub_bytes(&db, "s1").expect("build epub with artwork");
+        let entries = read_zip_stored(&epub).expect("read epub zip");
+
+        assert!(entries
+            .iter()
+            .any(|(name, bytes)| name == "OEBPS/images/med_epub_cover.png" && bytes == png_stub));
+        let opf = String::from_utf8(
+            entries
+                .iter()
+                .find(|(n, _)| n == "OEBPS/content.opf")
+                .unwrap()
+                .1
+                .clone(),
+        )
+        .unwrap();
+        assert!(opf.contains("properties=\"cover-image\""));
+        assert!(opf.contains("href=\"images/med_epub_cover.png\""));
+
+        let has_img_tag = entries.iter().any(|(n, b)| {
+            n.starts_with("OEBPS/chap_")
+                && String::from_utf8_lossy(b).contains("<img src=\"images/med_epub_cover.png\"")
+        });
+        assert!(has_img_tag);
+
+        drop(db);
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

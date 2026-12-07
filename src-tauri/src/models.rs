@@ -657,6 +657,10 @@ pub struct WebDavConfigDto {
     pub has_passphrase: bool,
     pub last_sync_at: Option<String>,
     pub last_sync_status: Option<String>,
+    #[serde(default)]
+    pub include_media: bool,
+    #[serde(default)]
+    pub last_remote_etag: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -674,6 +678,19 @@ pub struct WebDavSyncResultDto {
 pub struct DesktopPrefsDto {
     pub close_to_tray: bool,
     pub zen_hotkey: String,
+    #[serde(default)]
+    pub autostart: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LucidPrefsDto {
+    pub enabled: bool,
+    pub interval_minutes: i64,
+    pub start_hour: i64,
+    pub end_hour: i64,
+    #[serde(default)]
+    pub pinned_signs: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -684,6 +701,8 @@ pub struct LanDropStatusDto {
     pub pin: String,
     pub port: u16,
     pub received_count: u64,
+    #[serde(default)]
+    pub local_ips: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -9,6 +9,7 @@ interface TitlebarProps {
   updateAvailable?: boolean;
   updateVersion?: string;
   updateChannel?: UpdateChannel;
+  zenHotkey?: string;
   onOpenSearch: () => void;
   onOpenZen: () => void;
   onOpenUpdate?: () => void;
@@ -20,6 +21,7 @@ export const Titlebar: React.FC<TitlebarProps> = ({
   updateAvailable = false,
   updateVersion,
   updateChannel,
+  zenHotkey = 'Alt+Shift+D',
   onOpenSearch,
   onOpenZen,
   onOpenUpdate
@@ -126,9 +128,9 @@ export const Titlebar: React.FC<TitlebarProps> = ({
         <button
           className="titlebar-action"
           onClick={onOpenZen}
-          title="晨间 60s 暗光速记 (全局热键 Alt+Shift+D)"
+          title={`晨间 60s 暗光速记 (全局热键 ${zenHotkey})`}
         >
-          🌙 速记 (Alt+Shift+D)
+          🌙 速记 ({zenHotkey})
         </button>
         {tauri && (
           <div className="win-controls">

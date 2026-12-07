@@ -83,6 +83,14 @@ impl Database {
         &self.db_path
     }
 
+    pub fn data_dir(&self) -> Option<PathBuf> {
+        if self.db_path == Path::new(":memory:") {
+            None
+        } else {
+            self.db_path.parent().map(|p| p.to_path_buf())
+        }
+    }
+
     pub fn backup_dir(&self) -> &Path {
         &self.backup_dir
     }
