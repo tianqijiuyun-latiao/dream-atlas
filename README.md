@@ -1,49 +1,205 @@
-# Dream Atlas（梦境档案库）
+<div align="center">
+
+# 🌙 Dream Atlas · 梦境档案库
+
+**面向高拟真、多感官、清醒梦与高频连续做梦人群的 Local-First 梦境档案库、星云知识图谱与星梦 Agent 栖息地**
+
+让转瞬即逝的梦境碎片，沉淀为私密、可检索、可推演、可生长的个人潜意识宇宙。
 
 [![CI](https://github.com/tianqijiuyun-latiao/dream-atlas/actions/workflows/ci.yml/badge.svg)](https://github.com/tianqijiuyun-latiao/dream-atlas/actions/workflows/ci.yml)
 [![Dev Build](https://github.com/tianqijiuyun-latiao/dream-atlas/actions/workflows/dev-build.yml/badge.svg)](https://github.com/tianqijiuyun-latiao/dream-atlas/actions/workflows/dev-build.yml)
 [![Release](https://github.com/tianqijiuyun-latiao/dream-atlas/actions/workflows/release.yml/badge.svg)](https://github.com/tianqijiuyun-latiao/dream-atlas/actions/workflows/release.yml)
-[![Latest Release](https://img.shields.io/github/v/release/tianqijiuyun-latiao/dream-atlas?label=Stable)](https://github.com/tianqijiuyun-latiao/dream-atlas/releases/latest)
+[![Stable Release](https://img.shields.io/github/v/release/tianqijiuyun-latiao/dream-atlas?label=Stable&color=2dd4bf)](https://github.com/tianqijiuyun-latiao/dream-atlas/releases/latest)
+[![Dev Rolling](https://img.shields.io/badge/Channel-Dev%20Rolling-6366f1)](https://github.com/tianqijiuyun-latiao/dream-atlas/releases/tag/dev-latest)
+[![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-475569)](#download-and-updater)
+[![Built With](https://img.shields.io/badge/Tauri%202%20%2B%20Rust%20%2B%20React%2018-SQLite%20WAL-0f172a)](#tech-stack)
 
-面向高拟真、多感官、清醒梦及高频连续做梦人群的 **Local-First（本地优先）梦境档案库、跨梦境知识图谱与星梦 Agent 栖息地**。
+[核心亮点](#why-dream-atlas) · [功能全景](#features-overview) · [星梦 Agent 与技能工坊](#dream-agent-skills) · [隐私架构](#privacy-architecture) · [下载与原地更新](#download-and-updater) · [开发与发布流](#dev-and-release-flow)
 
-## ✨ 核心特性
+</div>
 
-- **100% 本地优先与隐私安全**：本地 SQLite WAL + FTS5（`jieba-rs` 中文分词）+ `sqlite-vec` 向量检索，API Key 存入操作系统原生密钥链（Windows Credential Manager / macOS Keychain / Linux Secret Service），支持严格离线断网模式。
-- **梦境天文台与三栏创作工作台**：画廊情绪极光墙、星轨时间轴、农历黄历日历热力图、连续观测星环打卡，以及面向长篇连梦写作优化的富文本编辑器。
-- **星梦 Agent 与「技能工坊」**：
-  - 内置 **跨梦侦探 / 🏮 周公解梦 / 🧠 荣格心理 / 温和追问 / 世界观编剧 / 档案整理官** 6 大视角；
-  - 支持精确多选聚焦多场梦境对比，或全库智能语义检索；
-  - 支持可视化查看与修改技能提示词、上下文权限开关，以及 **兼容导入/导出标准 GitHub `SKILL.md`**。
-- **双通道应用内原地自动更新**：
-  - **设置 → 软件更新与发布通道** 可自由切换 **`🧪 Dev 测试通道（默认）`** 与 **`🛡️ Stable 稳定通道`**；
-  - 无论将便携版 `.exe` 放置在任意目录，均支持校验 SHA256 后**关闭当前窗口 → 当前目录原子原地替换 → 自动重启新版**。
+---
 
-## 📦 下载安装包
+<a id="why-dream-atlas"></a>
+## ✨ 为什么选择 Dream Atlas？
 
-| 通道 | 说明 | 入口 |
+普通的笔记软件或日记工具，往往把梦境当成“一段普通纯文本”，却很难承接真实做梦者的核心诉求：
+
+- **刚醒来 60 秒记忆飞速消散**：需要暗光护眼界面、全局一键唤醒与语音速记，而不是打开厚重的编辑器先起标题。
+- **梦境往往是多感官与跨时间线的**：既有精确日期，也有记不清年份的“童年/高三/模糊年代”；既有文字剧情，也有失重、疼痛、气味、声响与清醒度波动。
+- **频繁做“连续剧式”旧梦**：同一座不存在的城市、同一班海底列车、同一位神秘人物会在几个月甚至几年里反复出现，普通文件夹无法呈现它们之间的网状关联。
+- **极度私密的数据敏感性**：梦境涉及真实姓名、现实心结与睡眠状态，绝不应该在用户无感知的情况下上传到第三方云端服务器。
+
+**Dream Atlas** 将 **本地极速存储引擎（Rust + SQLite WAL/FTS5/向量）** 与 **沉浸式人文创作桌面体验（Tauri 2 + React 18 + TipTap）** 深度融合，为你打造一套真正属于自己的梦境观测站。
+
+---
+
+<a id="features-overview"></a>
+## 🎯 核心功能全景
+
+### 1. 极速捕梦与多源无感录入
+- **晨间 60s 暗光速记（全局热键 `Alt + Shift + D`）**：在刚醒来眼睛还无法适应强光时一键呼出全屏暗光悬浮层，支持键盘盲打、感官快速打标，以及本地录音直转文字。
+- **本地 Whisper 语音转写引擎**：内嵌可管理运行时，支持在本地将晨间录音自动整理为草稿文本，离线可用。
+- **批量智能拆梦导入**：从微信收藏、备忘录或手机便签一键粘贴大段零碎梦记，自动切分多条梦境并提取感官标签。
+- **本地收件箱自动监听**：配置任意本地同步目录后，Rust 后台基于 `notify` 文件监听 + `SHA256` 幂等去重，自动把外部 Drop 进来的草稿文件收入梦库。
+
+### 2. 梦境天文台与三栏创作工作台
+- **多维观测视图**：
+  - **情绪极光画廊** & **星轨时间轴**：根据梦境类型（普通梦 / 高拟真 / 清醒梦 / 噩梦 / 连续剧梦）与情绪生成专属视觉极光，支持模糊年代排序。
+  - **农历黄历日历热力图 & 连续观测星环**：自动结合传统农历与每日“现实睡眠观测打卡”（睡眠质量评分、高压/熬夜等标签），点亮连续观测徽章。
+  - **全库极速检索（`Ctrl + K`）**：底层基于 SQLite `FTS5` + `jieba-rs` 中文分词 + 单字兜底匹配，结合 `sqlite-vec` 语义向量召回，毫秒级定位碎片记忆。
+- **三栏创作工作台**：
+  - **分幕结构化写作**：内置 TipTap 富文本编辑器，支持按“自然过渡 / 场景突跳 / 感官骤变 / 清醒觉醒”拆解多幕梦境，并随时为精彩连梦续写**微小说章节**。
+  - **6 维感官雷达与清醒度锚点**：独立记录**触觉、味觉、嗅觉、听觉、失重、痛觉**（1~5 级强度）与清醒度评分（1~5 星），直观还原每场梦的躯体体感。
+  - **三套高颜值护眼主题**：**深邃星夜**、**梦核幻彩**、**晨雾浅色**一键切换。
+
+### 3. 跨梦境「星云知识图谱」与潜意识洞察
+- **`[[双向实体链接]]` 与实体归并**：在梦境正文中使用 `[[人物]]`、`[[地点]]`、`[[意象]]` 建立双向链接，或一键由 AI 辅助抽取候选实体；支持同义实体智能合并与跨梦因果/呼应连线，并可拖拽固定星图节点布局。
+- **潜意识洞察与月度报告**：自动统计周期内的梦境类型分布、高频情绪、高发感官维度以及“现实压力/睡眠质量”与梦境质量的关联趋势。
+- **单遍防级联脱敏与多格式导出**：内置可自定义“真实人物 → 代号”脱敏词典（单遍扫描算法防止替换冲突），支持一键生成**心理咨询师结构化简报**、**标准 Markdown 档案**、**精美视觉海报**，或以脱敏匿名马甲分享到内置灵境广场浏览。
+
+---
+
+<a id="dream-agent-skills"></a>
+## 🤖 星梦 Agent 与开放「技能工坊」
+
+Dream Atlas 的 **星梦 Agent** 并非普通套壳聊天框，而是一位**严格绑定本地梦库检索轨迹、尊重事实边界、支持多梦境对比推演**的潜意识协作者：
+
+### 内置 6 大专业分析技能
+
+| 技能 | 定位与适用场景 | 核心能力 |
 |---|---|---|
-| **🧪 Dev 测试版（滚动更新）** | 每次代码合入 `dev` 分支自动打包，抢先体验最新功能 | [dev-latest 预发布页](https://github.com/tianqijiuyun-latiao/dream-atlas/releases/tag/dev-latest) |
-| **🛡️ Stable 稳定版（1.0.0 起）** | 经 `dev` 充分测试后合并入 `release` 分支自动发布 | [GitHub Releases Latest](https://github.com/tianqijiuyun-latiao/dream-atlas/releases/latest) |
+| 🔍 **跨梦侦探** | 串联历史梦库、重复地标与连续剧集线索 | 自动对比多场梦中反复出现的场所、人物映射、情绪转折与跨梦呼应 |
+| 🏮 **周公解梦** | 传统东方民俗意象与日常心境拆解 | 用通俗自然的语言解析核心物象征兆与“逢凶化吉”的情绪反差 |
+| 🧠 **荣格心理** | 阴影、人格面具、原型与补偿机制探索 | 借用分析心理学视角理解无意识对现实状态的平衡，温暖共情、不做病理标签 |
+| 🌱 **温和追问** | 刚醒来只有模糊碎片时的细节回忆引导 | 先接住情绪余韵，再给出 2~3 个轻声开放式小问题帮助还原画面 |
+| 🎬 **世界观编剧** | 潜意识地理法则、Story Bible 与剧情推演 | 提炼梦境城市地图与世界观法则，推演「如果当时没醒来」的后续分支 |
+| 🗂️ **档案整理官** | 结构梳理、双链实体归并与睡眠节律复盘 | 提炼凝练标题与起承转合分幕，结合近 7 天睡眠体感提供实体整理建议 |
 
-- **Windows (x64)**：`Dream-Atlas_<ver>_windows-x64-portable.zip`（推荐：解压到任意目录即用，支持原地热更新）、`-setup.exe`、`.msi`
-- **macOS (Apple Silicon / Intel)**：`.dmg` 与 `.app.tar.gz`
-- **Linux (x64)**：`.AppImage` 与 `.deb`
+### 开放可扩展与全模型兼容
+- **可视化「技能工坊」& 标准 `SKILL.md` 生态**：
+  - 点击即可查看或定制任意技能的系统提示词、预设开场白、以及精细化权限开关（是否读取连续剧集、近 7 天睡眠节律、历史实体库或输出一键整理动作卡片）。
+  - 全面兼容 **agentskills.io / GitHub 社区标准 `SKILL.md` 格式**，支持直接导入与导出分享你的专属解梦流派。
+- **精准多梦聚焦 & 可见检索轨迹**：支持在对话中下拉**多选聚焦多场特定梦境**做横向对比，或开启全库按需检索；每次回答均公开展示「本地档案检索轨迹」与实际引用梦境芯片，拒绝胡编乱造。
+- **11 类主流模型预设 + 一键离线模式**：
+  - 原生支持 **DeepSeek、OpenAI、Anthropic Claude、Google Gemini、通义千问、月之暗面 Kimi、智谱 GLM、硅基流动 SiliconFlow、OpenRouter、本地 Ollama** 以及任意 **OpenAI 兼容中转站**。
+  - 支持多供应商独立切换、模型自动探测与 **100% 本地离线纯检索模式**（`offline` 模式在后端硬性阻断一切外部网络请求）。
 
-## 🛠 本地开发与构建
+---
 
-```bash
-npm install
-npm run dev           # 启动前端预览 (http://localhost:5173)
-npm run desktop:dev   # 启动 Tauri 2 桌面开发模式
-npm test              # 运行 Vitest 前端单元测试
-npx tsc -b            # TypeScript 严格类型检查
-cargo test --manifest-path src-tauri/Cargo.toml  # 运行 Rust 后端测试
-npm run desktop:build # 构建完整安装包
+<a id="privacy-architecture"></a>
+## 🔒 100% Local-First 隐私安全架构
+
+```mermaid
+flowchart LR
+    UI["桌面界面层<br/>React 18 · TypeScript · Zustand · TipTap"] <-->|"Tauri 2 IPC Envelope"| Core["Rust 本地引擎层"]
+    Core --> DB["SQLite WAL 本地主库<br/>FTS5 + jieba-rs 分词 + sqlite-vec"]
+    Core --> Sec["系统安全与密钥链<br/>OS Native Keyring + Argon2id PIN 锁"]
+    Core --> Watch["本地自动化管线<br/>Inbox Watcher + Whisper STT"]
+    Core --> Upd["独立原地更新器<br/>current_exe() + SHA256 + 回滚"]
+    Core -.->|"可选 · 离线模式硬阻断"| AI["云端 API / 本地 Ollama"]
 ```
 
-## 🚀 双通道分支与自动发布流（参考 GoNavi）
+- **数据主权完全归你**：所有梦境正文、人物关系、实体图谱与会话历史 100% 存储在本地 SQLite 数据库中，无云端账号强制登录，无遥测上报。
+- **系统级凭证加密存储**：所有 AI 模型 API Key 通过 `keyring` 直接写入操作系统原生凭证库（Windows Credential Manager / macOS Keychain / Linux Secret Service），绝不以明文落盘在普通配置文件或前端存储中。
+- **本地应用锁与无锁备份**：支持基于 `Argon2id` 的本地 PIN 应用锁，并可随时生成无锁 SQLite `WAL` 完整快照备份。
 
-1. **功能开发分支 `_xxxx`**（如 `_skill-studio`）：日常功能开发与自测。
-2. **合入 `dev` 分支**：[dev-build.yml](./.github/workflows/dev-build.yml) 自动忽略纯文档修改（`*.md` / `docs/**`），在源码变动时自动跑全套测试、打包全平台构建产物、生成 `latest-dev.json` 并滚动更新 `dev-latest` 预发布页。
-3. **合入 `release` 分支（并自动镜像同步 `main`）**：当版本号提升（从 `1.0.0` 起）并合入 `release` 分支后，[release.yml](./.github/workflows/release.yml) 自动创建不可变版本标签 `vX.Y.Z`、构建全平台包、生成 `SHA256SUMS.txt` 与 `latest.json` 发布稳定版，同时自动将 `release` 镜像推送至 `main` 分支（亦可在本地一键运行 `.\scripts\release.ps1 1.0.1`）。
+---
+
+<a id="download-and-updater"></a>
+## 📦 下载安装包与双通道原地自更新
+
+Dream Atlas 采用 **Dev 测试通道（默认）** 与 **Stable 稳定通道** 双线并行发布策略，兼顾快速迭代尝鲜与长期稳定体验：
+
+| 发布通道 | 版本规则 | 更新策略 | 下载入口 |
+|---|---|---|---|
+| **🧪 Dev 测试版（默认）** | `X.Y.Z-dev.YYYYMMDD.<sha>` | `dev` 分支每次代码合入自动编译全平台产物并滚动更新，适合第一时间体验新功能 | [📦 dev-latest 预发布页](https://github.com/tianqijiuyun-latiao/dream-atlas/releases/tag/dev-latest) |
+| **🛡️ Stable 稳定版** | `v1.0.0` 起步（SemVer） | `dev` 经多轮验证后合入 `release` 自动构建正式发行包并同步镜像至 `main` | [🛡️ Latest 正式发布页](https://github.com/tianqijiuyun-latiao/dream-atlas/releases/latest) |
+
+### 各平台推荐安装包
+- **Windows (x64)**：
+  - `Dream-Atlas_<version>_windows-x64-portable.zip`（**绿色便携版，强烈推荐**：解压到任意磁盘目录即可运行，支持应用内原地热更新）
+  - `Dream-Atlas_<version>_windows-x64-setup.exe` / `.msi`（标准安装向导）
+- **macOS (Apple Silicon M 系列 / Intel)**：`Dream-Atlas_<version>_macos-arm64.dmg`、`macos-x64.dmg` 及 `.app.tar.gz`
+- **Linux (x64)**：`Dream-Atlas_<version>_linux-x64.AppImage` 与 `.deb`
+
+> 💡 **应用内当前目录原地自更新（Windows）**
+> 1. 在 **设置 → 软件更新与发布通道** 中可随时在 **`🧪 Dev 测试版`** 与 **`🛡️ Stable 稳定版`** 之间一键切换，并开启/关闭启动静默检测。
+> 2. 检测到新版本并下载完成 `SHA256` 校验后，软件会**先自动保存当前编辑中的梦境并执行 SQLite WAL checkpoint**，弹窗确认关闭当前进程后，在**当前 `.exe` 所在目录直接原地替换（不写死 `C:\` 等路径，异常自动 `.old` 回滚）并自动重新打开新版**。
+
+---
+
+<a id="tech-stack"></a>
+## 🛠️ 技术栈与工程结构
+
+| 层次 | 关键技术 |
+|---|---|
+| **桌面容器** | Tauri 2（全局快捷键、系统托盘、自定义无边框窗口、本地文件系统能力） |
+| **前端框架** | React 18 · TypeScript · Zustand · Vite 5 · TipTap · `lunar-typescript` |
+| **后端与引擎** | Rust · `rusqlite` (SQLite WAL) · `jieba-rs` (FTS5 中文分词) · `sqlite-vec` · `reqwest` (`rustls-tls`) |
+| **安全与监听** | `keyring` (OS Keychain) · `argon2` · `sha2` · `notify` |
+| **自动化发布** | GitHub Actions（全平台矩阵编译 + `SHA256SUMS.txt` + `latest-dev.json` / `latest.json`） |
+
+```text
+dream-atlas/
+├── .github/workflows/           # CI、Dev 滚动预发布、Stable 正式版发布与 main 镜像工作流
+├── db/                          # SQLite Schema 定义
+├── scripts/                     # 静态更新清单生成器 (latest.json / latest-dev.json) 与发布脚本
+├── src/                         # React 18 前端应用、Zustand 状态库、核心领域算法与 Vitest 测试
+│   ├── components/              # 天文台、工作台、星云图谱、洞察统计、星梦 Agent、技能工坊、更新弹窗
+│   ├── core/                    # 极光、双链、脱敏、农历、感官、SKILL.md 解析等纯函数模块
+│   └── store/                   # 应用状态管理与持久化同步
+└── src-tauri/                   # Rust 后端核心服务与 Tauri 2 命令层
+    └── src/
+        ├── core/                # 图谱布局、单遍脱敏、分词与检索核心
+        ├── db/                  # SQLite 迁移、种子初始化与 WAL 备份
+        └── services/            # Agent、多供应商 AI 适配、密钥链、语音运行时、文件监听与原地更新器
+```
+
+---
+
+<a id="dev-and-release-flow"></a>
+## 🚀 本地开发与双通道发布流
+
+### 环境要求
+- **Node.js** >= 20
+- **Rust** stable 工具链（`rustc` / `cargo`）
+- Tauri 2 对应系统构建依赖（Windows 需 WebView2 & MSVC Build Tools；Linux 需 `libwebkit2gtk-4.1-dev` 等）
+
+### 常用开发命令
+
+```bash
+# 1. 安装前端依赖
+npm install
+
+# 2. 启动前端热更新预览 (http://localhost:5173)
+npm run dev
+
+# 3. 启动完整 Tauri 2 桌面端开发调试
+npm run desktop:dev
+
+# 4. 严格类型检查与前后端全套单元测试
+npx tsc -b
+npm test
+cargo test --manifest-path src-tauri/Cargo.toml
+
+# 5. 构建 Windows 本地 Release 可执行文件 / 完整安装包
+npm run desktop:exe
+npm run desktop:build
+```
+
+### 分支协作与 CI/CD 规范
+1. **`_xxxx` 功能分支**：日常所有特性开发与修复均从 `dev` 切出（如 `_voice_fix`、`_graph_filter`）。
+2. **`dev` 滚动测试通道**：验证通过后合入 `dev` 并推送，[dev-build.yml](./.github/workflows/dev-build.yml) 自动忽略纯文档修改（`README.md` / `**/*.md`），在源码变更时自动运行测试矩阵、编译全平台安装包并更新 `dev-latest` 与 `latest-dev.json`。
+3. **`release` 稳定正式通道 & `main` 镜像**：多轮测试稳定并递增版本号后合入 `release`，[release.yml](./.github/workflows/release.yml) 自动创建不可变 `vX.Y.Z` 标签、发布正式版 Release、生成 `latest.json` 与 `SHA256SUMS.txt`，并自动将 `release` 镜像推送同步至 `main`。亦可使用 [scripts/release.ps1](./scripts/release.ps1) 本地辅助发布。
+
+---
+
+## 🤝 参与贡献
+
+欢迎以任何形式共建 **Dream Atlas**：
+- 💡 提交新想法、UI 交互优化或 Bug 反馈：[GitHub Issues](https://github.com/tianqijiuyun-latiao/dream-atlas/issues)
+- 🧩 分享你调教好的解梦 / 梦境小说创作 `SKILL.md` 技能模板
+- 🔧 Fork 仓库后基于 `dev` 切出 `_xxxx` 分支提交 Pull Request
+
+如果 **Dream Atlas** 帮你留住了那些清晨即将消散的珍贵梦境，欢迎点击右上角 **⭐ Star** 支持本项目的持续进化！
