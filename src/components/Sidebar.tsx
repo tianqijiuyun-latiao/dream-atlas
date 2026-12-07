@@ -71,7 +71,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <div className="brand-sub">平行梦境档案库</div>
           </div>
         </div>
-        <span className="brand-badge">v1.0</span>
+        <span className="brand-badge">v1.1</span>
       </div>
 
       <div className="quick-actions">

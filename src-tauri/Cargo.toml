@@ -1,6 +1,6 @@
 [package]
 name = "dream-atlas"
-version = "1.0.0"
+version = "1.1.0"
 description = "Dream Atlas — Local-First 梦境档案库与跨梦境知识图谱"
 authors = ["tianqijiuyun-latiao"]
 edition = "2021"
