@@ -1,4 +1,5 @@
-import React, { Suspense, useEffect } from 'react';
+import React, { Suspense, useEffect, useMemo } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 
 const AgentView = React.lazy(() => import('./components/AgentView').then(m => ({ default: m.AgentView })));
 const AtlasView = React.lazy(() => import('./components/AtlasView').then(m => ({ default: m.AtlasView })));
@@ -81,18 +82,80 @@ import { computeStreakSummary } from './core/streak';
 import { useVaultStore } from './store/useVaultStore';
 
 export const App: React.FC = () => {
-  const store = useVaultStore();
-  const { vault, status, page, activeDreamId, atlasFocusNode, locked } = store;
-  const activeProviderName = store.providers.find(p => p.isActive)?.name;
+  const {
+    vault,
+    status,
+    page,
+    activeDreamId,
+    atlasFocusNode,
+    locked,
+    aiBusy,
+    providers,
+    zenOpen,
+    quickDraftState,
+    importOpen,
+    searchOpen,
+    settingsOpen,
+    publishDreamId,
+    posterDreamId,
+    exportMode,
+    activeCelebrationMilestone,
+    toasts,
+    updateConfig,
+    updateCheck,
+    updateChecking,
+    updateDownloading,
+    updateProgress,
+    updateStaged,
+    updateError,
+    updateModalOpen,
+    lanDropOpen,
+    storyBibleSeriesId,
+    lucidPrefs
+  } = useVaultStore(
+    useShallow(s => ({
+      vault: s.vault,
+      status: s.status,
+      page: s.page,
+      activeDreamId: s.activeDreamId,
+      atlasFocusNode: s.atlasFocusNode,
+      locked: s.locked,
+      aiBusy: s.aiBusy,
+      providers: s.providers,
+      zenOpen: s.zenOpen,
+      quickDraftState: s.quickDraftState,
+      importOpen: s.importOpen,
+      searchOpen: s.searchOpen,
+      settingsOpen: s.settingsOpen,
+      publishDreamId: s.publishDreamId,
+      posterDreamId: s.posterDreamId,
+      exportMode: s.exportMode,
+      activeCelebrationMilestone: s.activeCelebrationMilestone,
+      toasts: s.toasts,
+      updateConfig: s.updateConfig,
+      updateCheck: s.updateCheck,
+      updateChecking: s.updateChecking,
+      updateDownloading: s.updateDownloading,
+      updateProgress: s.updateProgress,
+      updateStaged: s.updateStaged,
+      updateError: s.updateError,
+      updateModalOpen: s.updateModalOpen,
+      lanDropOpen: s.lanDropOpen,
+      storyBibleSeriesId: s.storyBibleSeriesId,
+      lucidPrefs: s.lucidPrefs
+    }))
+  );
+  const actions = useVaultStore.getState();
+  const activeProviderName = providers.find(p => p.isActive)?.name;
 
   useEffect(() => {
     let cleanup: (() => void) | undefined;
-    void store.initApp().then(fn => {
+    void actions.initApp().then(fn => {
       cleanup = fn;
     });
     return () => {
       cleanup?.();
-      void store.flushPendingDreamSaves();
+      void actions.flushPendingDreamSaves();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -101,20 +164,20 @@ export const App: React.FC = () => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
-        store.setSearchOpen(true);
+        actions.setSearchOpen(true);
       }
       if (e.key === 'Escape') {
-        store.setZenOpen(false);
-        store.setQuickDraftState({ open: false });
-        store.setImportOpen(false);
-        store.setSearchOpen(false);
-        store.setSettingsOpen(false);
-        store.setPublishDreamId(null);
-        store.setPosterDreamId(null);
-        store.setExportMode(null);
-        store.setLanDropOpen(false);
-        store.setStoryBibleSeriesId(null);
-        store.dismissCelebration();
+        actions.setZenOpen(false);
+        actions.setQuickDraftState({ open: false });
+        actions.setImportOpen(false);
+        actions.setSearchOpen(false);
+        actions.setSettingsOpen(false);
+        actions.setPublishDreamId(null);
+        actions.setPosterDreamId(null);
+        actions.setExportMode(null);
+        actions.setLanDropOpen(false);
+        actions.setStoryBibleSeriesId(null);
+        actions.dismissCelebration();
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -124,21 +187,28 @@ export const App: React.FC = () => {
 
   const activeDream =
     vault.dreams.find(d => d.id === activeDreamId) ?? vault.dreams[0] ?? null;
-  const activeBibleSeries = store.storyBibleSeriesId
-    ? vault.series.find(s => s.id === store.storyBibleSeriesId) ?? null
+  const activeBibleSeries = storyBibleSeriesId
+    ? vault.series.find(s => s.id === storyBibleSeriesId) ?? null
     : null;
 
-  const draftCount = vault.dreams.filter(d => d.status === 'draft').length;
-  const streak = computeStreakSummary(
-    vault.dreams,
-    vault.realityLogs ?? [],
-    vault.celebratedMilestones ?? []
+  const draftCount = useMemo(
+    () => vault.dreams.filter(d => d.status === 'draft').length,
+    [vault.dreams]
   );
-  const publishDream = store.publishDreamId
-    ? vault.dreams.find(d => d.id === store.publishDreamId) ?? null
+  const streak = useMemo(
+    () =>
+      computeStreakSummary(
+        vault.dreams,
+        vault.realityLogs ?? [],
+        vault.celebratedMilestones ?? []
+      ),
+    [vault.dreams, vault.realityLogs, vault.celebratedMilestones]
+  );
+  const publishDream = publishDreamId
+    ? vault.dreams.find(d => d.id === publishDreamId) ?? null
     : null;
-  const posterDream = store.posterDreamId
-    ? vault.dreams.find(d => d.id === store.posterDreamId) ?? null
+  const posterDream = posterDreamId
+    ? vault.dreams.find(d => d.id === posterDreamId) ?? null
     : null;
 
   return (
@@ -146,12 +216,12 @@ export const App: React.FC = () => {
       <Titlebar
         dreamCount={vault.dreams.length}
         sqliteVecEnabled={Boolean(status?.sqliteVecEnabled)}
-        updateAvailable={Boolean(store.updateCheck?.hasUpdate)}
-        updateVersion={store.updateCheck?.latestVersion}
-        updateChannel={store.updateConfig?.channel}
-        onOpenSearch={() => store.setSearchOpen(true)}
-        onOpenZen={() => store.setZenOpen(true)}
-        onOpenUpdate={() => store.setUpdateModalOpen(true)}
+        updateAvailable={Boolean(updateCheck?.hasUpdate)}
+        updateVersion={updateCheck?.latestVersion}
+        updateChannel={updateConfig?.channel}
+        onOpenSearch={() => actions.setSearchOpen(true)}
+        onOpenZen={() => actions.setZenOpen(true)}
+        onOpenUpdate={() => actions.setUpdateModalOpen(true)}
       />
 
       <div className="app-shell">
@@ -167,16 +237,16 @@ export const App: React.FC = () => {
           aiMode={vault.aiMode}
           activeProviderName={activeProviderName}
           onSwitchPage={p => {
-            store.setAtlasFocusNode(null);
-            store.setPage(p);
+            actions.setAtlasFocusNode(null);
+            actions.setPage(p);
           }}
-          onOpenZen={() => store.setZenOpen(true)}
-          onOpenLanDrop={() => store.setLanDropOpen(true)}
-          onOpenQuickDraft={() => store.setQuickDraftState({ open: true })}
-          onOpenImport={() => store.setImportOpen(true)}
-          onOpenSearch={() => store.setSearchOpen(true)}
-          onOpenSettings={() => store.setSettingsOpen(true)}
-          onChangeTheme={theme => void store.setTheme(theme)}
+          onOpenZen={() => actions.setZenOpen(true)}
+          onOpenLanDrop={() => actions.setLanDropOpen(true)}
+          onOpenQuickDraft={() => actions.setQuickDraftState({ open: true })}
+          onOpenImport={() => actions.setImportOpen(true)}
+          onOpenSearch={() => actions.setSearchOpen(true)}
+          onOpenSettings={() => actions.setSettingsOpen(true)}
+          onChangeTheme={theme => void actions.setTheme(theme)}
         />
 
         <main className="main-stage">
@@ -190,22 +260,22 @@ export const App: React.FC = () => {
                   realityLogs={vault.realityLogs ?? []}
                   celebratedMilestones={vault.celebratedMilestones ?? []}
                   heroCollapsed={vault.heroCollapsed}
-                  onToggleHero={() => void store.toggleHeroCollapsed()}
+                  onToggleHero={() => void actions.toggleHeroCollapsed()}
                   onOpenDream={id => {
-                    store.setActiveDreamId(id);
-                    store.setPage('workbench');
+                    actions.setActiveDreamId(id);
+                    actions.setPage('workbench');
                   }}
-                  onDeleteDream={id => void store.deleteDream(id)}
+                  onDeleteDream={id => void actions.deleteDream(id)}
                   onOpenQuickDraft={(presetDate, forceFuzzy) =>
-                    store.setQuickDraftState({ open: true, presetDate, forceFuzzy })
+                    actions.setQuickDraftState({ open: true, presetDate, forceFuzzy })
                   }
-                  onOpenZen={() => store.setZenOpen(true)}
-                  onOpenImport={() => store.setImportOpen(true)}
-                  onGoAtlas={() => store.setPage('atlas')}
-                  onOpenStoryBible={seriesId => store.setStoryBibleSeriesId(seriesId)}
-                  onUpsertRealityLog={log => void store.upsertRealityLog(log)}
-                  onQuickCheckInNoDream={dateIso => void store.quickCheckInNoDream(dateIso)}
-                  onReplayCelebration={days => store.replayCelebration(days)}
+                  onOpenZen={() => actions.setZenOpen(true)}
+                  onOpenImport={() => actions.setImportOpen(true)}
+                  onGoAtlas={() => actions.setPage('atlas')}
+                  onOpenStoryBible={seriesId => actions.setStoryBibleSeriesId(seriesId)}
+                  onUpsertRealityLog={log => void actions.upsertRealityLog(log)}
+                  onQuickCheckInNoDream={dateIso => void actions.quickCheckInNoDream(dateIso)}
+                  onReplayCelebration={days => actions.replayCelebration(days)}
                 />
               )}
 
@@ -217,41 +287,41 @@ export const App: React.FC = () => {
                   series={vault.series}
                   dreamRelations={vault.dreamRelations ?? []}
                   aiMode={vault.aiMode}
-                  aiBusy={store.aiBusy}
-                  onBack={() => store.setPage('timeline')}
-                  onUpdateDream={store.updateDream}
-                  onDeleteDream={id => void store.deleteDream(id)}
+                  aiBusy={aiBusy}
+                  onBack={() => actions.setPage('timeline')}
+                  onUpdateDream={actions.updateDream}
+                  onDeleteDream={id => void actions.deleteDream(id)}
                   onAddManualEntity={(dreamId, type, name) =>
-                    void store.addManualEntity(dreamId, type, name)
+                    void actions.addManualEntity(dreamId, type, name)
                   }
-                  onUnlinkEntity={(dreamId, entityId) => void store.unlinkEntity(dreamId, entityId)}
+                  onUnlinkEntity={(dreamId, entityId) => void actions.unlinkEntity(dreamId, entityId)}
                   onAddDreamRelation={(srcId, tgtId, relType) =>
-                    store.addDreamRelation(srcId, tgtId, relType)
+                    actions.addDreamRelation(srcId, tgtId, relType)
                   }
-                  onDeleteDreamRelation={relId => store.deleteDreamRelation(relId)}
-                  onRunAiExtract={dreamId => void store.runAiExtract(dreamId)}
+                  onDeleteDreamRelation={relId => actions.deleteDreamRelation(relId)}
+                  onRunAiExtract={dreamId => void actions.runAiExtract(dreamId)}
                   onAcceptAiCandidate={(dreamId, idx) =>
-                    void store.reviewAiCandidate(dreamId, idx, true)
+                    void actions.reviewAiCandidate(dreamId, idx, true)
                   }
                   onRejectAiCandidate={(dreamId, idx) =>
-                    void store.reviewAiCandidate(dreamId, idx, false)
+                    void actions.reviewAiCandidate(dreamId, idx, false)
                   }
                   onSendAiChat={(dreamId, perspective, text) =>
-                    void store.sendAiChat(dreamId, perspective, text)
+                    void actions.sendAiChat(dreamId, perspective, text)
                   }
                   onCreateSeriesForDream={(dreamId, name) =>
-                    void store.createSeriesForDream(dreamId, name)
+                    void actions.createSeriesForDream(dreamId, name)
                   }
                   onOpenEntityInAtlas={entityId => {
-                    store.setAtlasFocusNode(`ent:${entityId}`);
-                    store.setPage('atlas');
+                    actions.setAtlasFocusNode(`ent:${entityId}`);
+                    actions.setPage('atlas');
                   }}
-                  onOpenDream={id => store.setActiveDreamId(id)}
-                  onOpenPublish={id => store.setPublishDreamId(id)}
-                  onOpenPoster={id => store.setPosterDreamId(id)}
-                  onOpenStoryBible={seriesId => store.setStoryBibleSeriesId(seriesId)}
-                  onOpenSettings={() => store.setSettingsOpen(true)}
-                  onToast={store.toast}
+                  onOpenDream={id => actions.setActiveDreamId(id)}
+                  onOpenPublish={id => actions.setPublishDreamId(id)}
+                  onOpenPoster={id => actions.setPosterDreamId(id)}
+                  onOpenStoryBible={seriesId => actions.setStoryBibleSeriesId(seriesId)}
+                  onOpenSettings={() => actions.setSettingsOpen(true)}
+                  onToast={actions.toast}
                 />
               )}
 
@@ -263,12 +333,12 @@ export const App: React.FC = () => {
                   dreamRelations={vault.dreamRelations ?? []}
                   initialNodeKey={atlasFocusNode}
                   onOpenDream={id => {
-                    store.setActiveDreamId(id);
-                    store.setPage('workbench');
+                    actions.setActiveDreamId(id);
+                    actions.setPage('workbench');
                   }}
-                  onUpdateEntity={store.updateEntity}
-                  onMergeEntities={store.mergeEntities}
-                  onToast={store.toast}
+                  onUpdateEntity={actions.updateEntity}
+                  onMergeEntities={actions.mergeEntities}
+                  onToast={actions.toast}
                 />
               )}
 
@@ -278,21 +348,21 @@ export const App: React.FC = () => {
                   entities={vault.entities}
                   realityLogs={vault.realityLogs ?? []}
                   celebratedMilestones={vault.celebratedMilestones ?? []}
-                  pinnedSigns={store.lucidPrefs.pinnedSigns}
-                  onTogglePinSign={label => store.togglePinnedDreamSign(label)}
-                  onOpenLucidSettings={() => store.setSettingsOpen(true)}
-                  onOpenExport={mode => store.setExportMode(mode)}
-                  onToast={store.toast}
+                  pinnedSigns={lucidPrefs.pinnedSigns}
+                  onTogglePinSign={label => actions.togglePinnedDreamSign(label)}
+                  onOpenLucidSettings={() => actions.setSettingsOpen(true)}
+                  onOpenExport={mode => actions.setExportMode(mode)}
+                  onToast={actions.toast}
                 />
               )}
 
               {page === 'agent' && (
                 <AgentView
                   onOpenDream={id => {
-                    store.setActiveDreamId(id);
-                    store.setPage('workbench');
+                    actions.setActiveDreamId(id);
+                    actions.setPage('workbench');
                   }}
-                  onOpenSettings={() => store.setSettingsOpen(true)}
+                  onOpenSettings={() => actions.setSettingsOpen(true)}
                 />
               )}
 
@@ -300,8 +370,8 @@ export const App: React.FC = () => {
                 <SquareView
                   localDreams={vault.dreams}
                   posts={vault.squarePosts}
-                  onLikePost={postId => void store.likePost(postId)}
-                  onAddComment={(postId, text) => void store.addComment(postId, text)}
+                  onLikePost={postId => void actions.likePost(postId)}
+                  onAddComment={(postId, text) => void actions.addComment(postId, text)}
                 />
               )}
             </Suspense>
@@ -310,127 +380,127 @@ export const App: React.FC = () => {
       </div>
 
       <ZenCaptureOverlay
-        open={store.zenOpen}
-        onClose={() => store.setZenOpen(false)}
+        open={zenOpen}
+        onClose={() => actions.setZenOpen(false)}
         onSave={(content, sensory, openWorkbench, audioPath) =>
-          void store.saveZenDream(content, sensory, openWorkbench, audioPath)
+          void actions.saveZenDream(content, sensory, openWorkbench, audioPath)
         }
-        onToast={store.toast}
+        onToast={actions.toast}
       />
 
       <QuickDraftModal
-        open={store.quickDraftState.open}
-        presetDate={store.quickDraftState.presetDate}
-        forceFuzzy={store.quickDraftState.forceFuzzy}
+        open={quickDraftState.open}
+        presetDate={quickDraftState.presetDate}
+        forceFuzzy={quickDraftState.forceFuzzy}
         existingDreams={vault.dreams}
-        onClose={() => store.setQuickDraftState({ open: false })}
-        onSave={input => void store.saveQuickDraft(input)}
-        onToast={store.toast}
+        onClose={() => actions.setQuickDraftState({ open: false })}
+        onSave={input => void actions.saveQuickDraft(input)}
+        onToast={actions.toast}
       />
 
       <ImportModal
-        open={store.importOpen}
+        open={importOpen}
         watchDir={status?.watchDir ?? null}
         watching={Boolean(status?.watching)}
-        onClose={() => store.setImportOpen(false)}
-        onBatchPaste={raw => void store.batchPasteImport(raw)}
-        onImportDraft={(content, label) => void store.importDraftText(content, label)}
-        onImportNativeFiles={paths => void store.importNativeFiles(paths)}
-        onSetWatchDir={dir => void store.setWatchDir(dir)}
-        onScanInboxNow={() => void store.scanInboxNow()}
-        onToast={store.toast}
+        onClose={() => actions.setImportOpen(false)}
+        onBatchPaste={raw => void actions.batchPasteImport(raw)}
+        onImportDraft={(content, label) => void actions.importDraftText(content, label)}
+        onImportNativeFiles={paths => void actions.importNativeFiles(paths)}
+        onSetWatchDir={dir => void actions.setWatchDir(dir)}
+        onScanInboxNow={() => void actions.scanInboxNow()}
+        onToast={actions.toast}
       />
 
       <SearchModal
-        open={store.searchOpen}
+        open={searchOpen}
         dreams={vault.dreams}
         entities={vault.entities}
-        onClose={() => store.setSearchOpen(false)}
+        onClose={() => actions.setSearchOpen(false)}
         onSelectDream={id => {
-          store.setActiveDreamId(id);
-          store.setPage('workbench');
+          actions.setActiveDreamId(id);
+          actions.setPage('workbench');
         }}
         onSelectEntity={id => {
-          store.setAtlasFocusNode(`ent:${id}`);
-          store.setPage('atlas');
+          actions.setAtlasFocusNode(`ent:${id}`);
+          actions.setPage('atlas');
         }}
       />
 
       <PublishModal
         dream={publishDream}
         rules={vault.desensitizeRules}
-        onClose={() => store.setPublishDreamId(null)}
-        onConfirm={dreamId => void store.confirmPublish(dreamId)}
+        onClose={() => actions.setPublishDreamId(null)}
+        onConfirm={dreamId => void actions.confirmPublish(dreamId)}
       />
 
       <PosterModal
         dream={posterDream}
         rules={vault.desensitizeRules}
-        onClose={() => store.setPosterDreamId(null)}
-        onToast={store.toast}
+        onClose={() => actions.setPosterDreamId(null)}
+        onToast={actions.toast}
       />
 
       <Suspense fallback={null}>
-        {store.settingsOpen && (
+        {settingsOpen && (
           <SettingsModal
-            open={store.settingsOpen}
+            open={settingsOpen}
             theme={vault.theme}
             celebrationEnabled={vault.celebrationEnabled ?? true}
             status={status}
             rules={vault.desensitizeRules}
-            updateConfig={store.updateConfig}
-            updateCheck={store.updateCheck}
-            updateChecking={store.updateChecking}
-            lucidPrefs={store.lucidPrefs}
-            onClose={() => store.setSettingsOpen(false)}
-            onChangeTheme={theme => void store.setTheme(theme)}
-            onChangeCelebrationEnabled={enabled => void store.setCelebrationEnabled(enabled)}
-            onBackupSnapshot={() => store.backupSnapshot()}
-            onRefreshVault={() => store.refreshVault()}
-            onSetPinLock={pin => void store.setPinLock(pin)}
-            onSetWatchDir={dir => void store.setWatchDir(dir)}
-            onScanInboxNow={() => void store.scanInboxNow()}
-            onAddRule={(f, r) => void store.addDesensitizeRule(f, r)}
-            onRemoveRule={id => void store.removeDesensitizeRule(id)}
-            onResetDemo={() => void store.resetDemo()}
+            updateConfig={updateConfig}
+            updateCheck={updateCheck}
+            updateChecking={updateChecking}
+            lucidPrefs={lucidPrefs}
+            onClose={() => actions.setSettingsOpen(false)}
+            onChangeTheme={theme => void actions.setTheme(theme)}
+            onChangeCelebrationEnabled={enabled => void actions.setCelebrationEnabled(enabled)}
+            onBackupSnapshot={() => actions.backupSnapshot()}
+            onRefreshVault={() => actions.refreshVault()}
+            onSetPinLock={pin => void actions.setPinLock(pin)}
+            onSetWatchDir={dir => void actions.setWatchDir(dir)}
+            onScanInboxNow={() => void actions.scanInboxNow()}
+            onAddRule={(f, r) => void actions.addDesensitizeRule(f, r)}
+            onRemoveRule={id => void actions.removeDesensitizeRule(id)}
+            onResetDemo={() => void actions.resetDemo()}
             onSaveUpdateConfig={(channel, autoCheck) =>
-              void store.saveUpdateConfig(channel, autoCheck)
+              void actions.saveUpdateConfig(channel, autoCheck)
             }
-            onCheckUpdate={channel => void store.checkForUpdates(false, channel)}
+            onCheckUpdate={channel => void actions.checkForUpdates(false, channel)}
             onOpenUpdateModal={() => {
-              store.setSettingsOpen(false);
-              store.setUpdateModalOpen(true);
+              actions.setSettingsOpen(false);
+              actions.setUpdateModalOpen(true);
             }}
-            onSaveLucidPrefs={prefs => store.saveLucidPrefs(prefs)}
-            onToast={store.toast}
+            onSaveLucidPrefs={prefs => actions.saveLucidPrefs(prefs)}
+            onToast={actions.toast}
           />
         )}
 
-        {store.updateModalOpen && (
+        {updateModalOpen && (
           <UpdateModal
-            open={store.updateModalOpen}
-            config={store.updateConfig}
-            checkResult={store.updateCheck}
-            checking={store.updateChecking}
-            downloading={store.updateDownloading}
-            progress={store.updateProgress}
-            staged={store.updateStaged}
-            error={store.updateError}
-            onClose={() => store.setUpdateModalOpen(false)}
-            onRecheck={channel => void store.checkForUpdates(false, channel)}
-            onStartDownload={() => void store.downloadLatestUpdate()}
-            onCancelDownload={() => void store.cancelUpdateDownload()}
-            onApplyAndRestart={() => void store.applyDownloadedUpdate()}
-            onSkipVersion={() => void store.skipLatestUpdateVersion()}
+            open={updateModalOpen}
+            config={updateConfig}
+            checkResult={updateCheck}
+            checking={updateChecking}
+            downloading={updateDownloading}
+            progress={updateProgress}
+            staged={updateStaged}
+            error={updateError}
+            onClose={() => actions.setUpdateModalOpen(false)}
+            onRecheck={channel => void actions.checkForUpdates(false, channel)}
+            onStartDownload={() => void actions.downloadLatestUpdate()}
+            onCancelDownload={() => void actions.cancelUpdateDownload()}
+            onApplyAndRestart={() => void actions.applyDownloadedUpdate()}
+            onSkipVersion={() => void actions.skipLatestUpdateVersion()}
           />
         )}
 
-        {store.lanDropOpen && (
+        {lanDropOpen && (
           <LanDropModal
-            open={store.lanDropOpen}
-            onClose={() => store.setLanDropOpen(false)}
-            onRefreshVault={() => store.refreshVault()}
-            onToast={store.toast}
+            open={lanDropOpen}
+            onClose={() => actions.setLanDropOpen(false)}
+            onRefreshVault={() => actions.refreshVault()}
+            onToast={actions.toast}
           />
         )}
 
@@ -440,37 +510,37 @@ export const App: React.FC = () => {
             series={activeBibleSeries}
             dreams={vault.dreams}
             entities={vault.entities}
-            onClose={() => store.setStoryBibleSeriesId(null)}
+            onClose={() => actions.setStoryBibleSeriesId(null)}
             onOpenDream={id => {
-              store.setStoryBibleSeriesId(null);
-              store.setActiveDreamId(id);
-              store.setPage('workbench');
+              actions.setStoryBibleSeriesId(null);
+              actions.setActiveDreamId(id);
+              actions.setPage('workbench');
             }}
-            onToast={store.toast}
+            onToast={actions.toast}
           />
         )}
       </Suspense>
 
       <ExportModal
-        mode={store.exportMode}
+        mode={exportMode}
         dreams={vault.dreams}
-        onClose={() => store.setExportMode(null)}
-        onToast={store.toast}
+        onClose={() => actions.setExportMode(null)}
+        onToast={actions.toast}
       />
 
-      <VaultLockOverlay open={locked} onUnlock={pin => store.unlockVault(pin)} />
+      <VaultLockOverlay open={locked} onUnlock={pin => actions.unlockVault(pin)} />
 
       <StreakCelebration
-        milestone={store.activeCelebrationMilestone}
+        milestone={activeCelebrationMilestone}
         currentStreak={streak.currentStreak}
         longestStreak={streak.longestStreak}
         totalDreams={vault.dreams.length}
-        onClose={() => store.dismissCelebration()}
-        onToast={store.toast}
+        onClose={() => actions.dismissCelebration()}
+        onToast={actions.toast}
       />
 
       <div className="toast-wrap">
-        {store.toasts.map(t => (
+        {toasts.map(t => (
           <div key={t.id} className="toast">
             {t.msg}
           </div>

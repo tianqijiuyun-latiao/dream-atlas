@@ -1,10 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
-import {
-  AMBIENT_PRESETS,
-  AmbientPresetId,
-  AmbientSoundEngine,
-  createAmbientEngine
-} from '../core/ambientAudio';
+import React, { useEffect, useMemo, useState } from 'react';
 import { getDreamAura } from '../core/aura';
 import { findDuplicateDream, suggestUniqueDreamTitle } from '../core/dreamTitle';
 import { computeSimilarDreams } from '../core/similarity';
@@ -34,6 +28,9 @@ import { AudioWaveformPlayer } from './AudioWaveformPlayer';
 import { DreamEditor } from './DreamEditor';
 import { RichText } from './RichText';
 import { SensoryRadar } from './SensoryRadar';
+import { AmbientSoundPopover } from './workbench/AmbientSoundPopover';
+import { DreamVisualStudio } from './workbench/DreamVisualStudio';
+import { StoryboardModal } from './workbench/StoryboardModal';
 
 interface WorkbenchViewProps {
   dream: DreamRecordDto;
@@ -131,15 +128,6 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
   const [transcribing, setTranscribing] = useState(false);
   const [titleDraft, setTitleDraft] = useState(dream.title);
 
-  // 离线写梦氛围白噪音状态
-  const ambientEngineRef = useRef<AmbientSoundEngine | null>(null);
-  const [ambientOpen, setAmbientOpen] = useState(false);
-  const [ambientState, setAmbientState] = useState<{
-    activePreset: AmbientPresetId | null;
-    volume: number;
-    isPlaying: boolean;
-  }>({ activePreset: null, volume: 0.45, isPlaying: false });
-
   // 梦境视觉生图 & 分镜画板状态
   const [mediaList, setMediaList] = useState<DreamMediaDto[]>([]);
   const [mediaUrls, setMediaUrls] = useState<Record<string, string>>({});
@@ -149,35 +137,6 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
 
   const aura = getDreamAura(dream);
   const titleObj = getDreamDisplayTitle(dream);
-
-  useEffect(() => {
-    return () => {
-      ambientEngineRef.current?.stop();
-    };
-  }, []);
-
-  const ensureAmbientEngine = () => {
-    if (!ambientEngineRef.current) {
-      ambientEngineRef.current = createAmbientEngine();
-    }
-    return ambientEngineRef.current;
-  };
-
-  const handleToggleAmbientPreset = (presetId: AmbientPresetId) => {
-    const engine = ensureAmbientEngine();
-    if (ambientState.isPlaying && ambientState.activePreset === presetId) {
-      engine.stop();
-    } else {
-      engine.play(presetId, ambientState.volume);
-    }
-    setAmbientState({ ...engine.getState() });
-  };
-
-  const handleAmbientVolume = (vol: number) => {
-    const engine = ensureAmbientEngine();
-    engine.setVolume(vol);
-    setAmbientState({ ...engine.getState(), volume: vol });
-  };
 
   useEffect(() => {
     setTitleDraft(dream.title);
@@ -625,71 +584,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
           </span>
         </div>
         <div className="topbar-right" style={{ position: 'relative' }}>
-          <button
-            type="button"
-            className={`btn btn-sm ${ambientState.isPlaying ? 'btn-teal' : ''}`}
-            onClick={() => setAmbientOpen(v => !v)}
-            title="离线 Web Audio 写梦氛围白噪音"
-          >
-            {ambientState.isPlaying
-              ? `🎧 ${AMBIENT_PRESETS.find(p => p.id === ambientState.activePreset)?.name ?? '播放中'}`
-              : '🎧 氛围音'}
-          </button>
-
-          {ambientOpen && (
-            <div className="ambient-popover" onClick={e => e.stopPropagation()}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
-                <strong style={{ fontSize: 12.5 }}>🎧 离线沉浸写梦氛围音</strong>
-                <button
-                  type="button"
-                  className="btn btn-ghost btn-sm"
-                  onClick={() => setAmbientOpen(false)}
-                >
-                  ✕
-                </button>
-              </div>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6, marginBottom: 10 }}>
-                {AMBIENT_PRESETS.map(p => {
-                  const active = ambientState.isPlaying && ambientState.activePreset === p.id;
-                  return (
-                    <button
-                      key={p.id}
-                      type="button"
-                      className={`btn btn-sm ${active ? 'btn-teal' : ''}`}
-                      onClick={() => handleToggleAmbientPreset(p.id)}
-                      style={{ justifyContent: 'flex-start' }}
-                    >
-                      <span>{p.icon}</span>
-                      <span>{p.name}</span>
-                    </button>
-                  );
-                })}
-              </div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 11.5 }}>
-                <span className="muted">音量</span>
-                <input
-                  type="range"
-                  min={0}
-                  max={100}
-                  value={Math.round(ambientState.volume * 100)}
-                  onChange={e => handleAmbientVolume(Number(e.target.value) / 100)}
-                  style={{ flex: 1 }}
-                />
-                {ambientState.isPlaying && (
-                  <button
-                    type="button"
-                    className="btn btn-ghost btn-sm"
-                    onClick={() => {
-                      ensureAmbientEngine().stop();
-                      setAmbientState(s => ({ ...s, isPlaying: false, activePreset: null }));
-                    }}
-                  >
-                    静音
-                  </button>
-                )}
-              </div>
-            </div>
-          )}
+          <AmbientSoundPopover />
 
           <button className="btn btn-sm" onClick={() => onOpenPoster(dream.id)}>
             🎨 氛围海报
@@ -1632,180 +1527,56 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                   </div>
                 )}
 
-                <div className="sec-card">
-                  <div className="sec-card-title">
-                    <span>🎨 梦境视觉生图 & 衍生工坊</span>
-                  </div>
-
-                  {coverMedia && mediaUrls[coverMedia.id] && (
-                    <div className="dream-cover-preview">
-                      <img src={mediaUrls[coverMedia.id]} alt="梦境视觉封面" />
-                      <div className="dream-cover-meta">
-                        <span className="muted" style={{ fontSize: 11 }}>
-                          {coverMedia.providerName} · {coverMedia.modelName}
-                        </span>
-                        <button
-                          type="button"
-                          className="btn btn-ghost btn-sm"
-                          style={{ color: 'var(--danger)' }}
-                          onClick={() => void handleDeleteMedia(coverMedia.id)}
-                        >
-                          删除封面
-                        </button>
-                      </div>
-                    </div>
-                  )}
-
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginBottom: 10 }}>
-                    <textarea
-                      className="input"
-                      rows={3}
-                      style={{ fontSize: 12, resize: 'vertical' }}
-                      placeholder="描述希望生成的梦境视觉封面提示词…"
-                      value={coverPromptDraft}
-                      onChange={e => setCoverPromptDraft(e.target.value)}
-                    />
-                    <input
-                      type="text"
-                      className="input"
-                      style={{ fontSize: 11.5 }}
-                      placeholder="生图模型（留空自动匹配：gpt-image-1 / FLUX.1-schnell / gemini）"
-                      value={imageModelDraft}
-                      onChange={e => setImageModelDraft(e.target.value)}
-                    />
-                    <button
-                      type="button"
-                      className="btn btn-teal btn-sm"
-                      disabled={mediaBusy !== null}
-                      onClick={() => void handleGenerateMedia('cover', coverPromptDraft)}
-                    >
-                      {mediaBusy === 'cover'
-                        ? '✨ 正在调用 AI 绘制梦境封面…'
-                        : coverMedia
-                          ? '🔄 重新生成梦境视觉封面'
-                          : '✨ 一键生成梦境视觉封面'}
-                    </button>
-                  </div>
-
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                    <button className="btn btn-sm" onClick={() => onOpenPoster(dream.id)}>
-                      🖼️ 生成情绪氛围海报 (PNG，自动融入封面图)
-                    </button>
-                    <button
-                      className="btn btn-sm"
-                      disabled={storyboardBusy}
-                      onClick={() => void handleOpenStoryboard()}
-                    >
-                      {storyboardBusy ? '🎞️ 拆解分镜脚本中…' : '🎞️ 生成并查看漫画分镜画板'}
-                    </button>
-                  </div>
-                </div>
+                <DreamVisualStudio
+                  dreamId={dream.id}
+                  coverMedia={coverMedia}
+                  coverDataUrl={coverMedia ? mediaUrls[coverMedia.id] : undefined}
+                  coverPromptDraft={coverPromptDraft}
+                  imageModelDraft={imageModelDraft}
+                  mediaBusy={mediaBusy}
+                  onChangePrompt={setCoverPromptDraft}
+                  onChangeModel={setImageModelDraft}
+                  onGenerateCover={() => void handleGenerateMedia('cover', coverPromptDraft)}
+                  onDeleteMedia={id => void handleDeleteMedia(id)}
+                  onOpenPoster={onOpenPoster}
+                  storyboardBusy={storyboardBusy}
+                  onOpenStoryboard={() => void handleOpenStoryboard()}
+                />
               </>
             )}
           </div>
         </aside>
       </div>
 
-      {storyboard && (
-        <div className="modal-backdrop" onClick={() => setStoryboard(null)}>
-          <div className="modal wide" onClick={e => e.stopPropagation()}>
-            <div className="modal-header">
-              <div>
-                <div className="modal-title">🎞️ 漫画分镜画板 — 《{storyboard.title}》</div>
-                <div className="muted" style={{ fontSize: 12, marginTop: 2 }}>
-                  来源：{storyboard.source === 'offline_template' ? '本地离线感官分镜模板' : storyboard.source} · 共 {storyboard.panels.length} 镜
-                </div>
-              </div>
-              <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-                <button
-                  type="button"
-                  className="btn btn-teal btn-sm"
-                  disabled={mediaBusy !== null}
-                  onClick={() => void handleRenderAllPanels()}
-                >
-                  {mediaBusy === 'all' ? '批量绘制分镜中…' : '✨ 一键渲染全部分镜图'}
-                </button>
-                <button type="button" className="btn btn-ghost btn-sm" onClick={() => setStoryboard(null)}>
-                  ✕
-                </button>
-              </div>
-            </div>
-            <div className="modal-body" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-              {storyboard.panels.map(p => {
-                const panelAsset = mediaList.find(
-                  m => m.kind === 'storyboard' && m.panelNo === p.panelNo
-                );
-                const panelBusy = mediaBusy === `panel-${p.panelNo}`;
-                return (
-                  <div key={p.panelNo} className="sec-card">
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6, gap: 8 }}>
-                      <strong>第 {p.panelNo} 镜 · {p.shot}</strong>
-                      <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
-                        <span className="mini-tag" style={{ color: 'var(--accent-amber)' }}>{p.mood}</span>
-                        <button
-                          type="button"
-                          className="btn btn-sm"
-                          disabled={mediaBusy !== null}
-                          onClick={() =>
-                            void handleGenerateMedia('storyboard', p.visualPrompt, p.panelNo)
-                          }
-                        >
-                          {panelBusy ? '绘制中…' : panelAsset ? '🔄 重绘本镜' : '🖼️ 渲染本镜'}
-                        </button>
-                      </div>
-                    </div>
-                    {panelAsset && mediaUrls[panelAsset.id] && (
-                      <div className="dream-cover-preview" style={{ marginBottom: 8 }}>
-                        <img src={mediaUrls[panelAsset.id]} alt={`第 ${p.panelNo} 镜`} />
-                      </div>
-                    )}
-                    <div style={{ fontSize: 12.5, color: 'var(--text-primary)', marginBottom: 4 }}>
-                      🎬 <b>画面</b>：{p.visualPrompt}
-                    </div>
-                    <div style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>
-                      💬 <b>旁白/台词</b>：{p.narration}
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-            <div className="modal-footer">
-              <button
-                type="button"
-                className="btn"
-                onClick={() => {
-                  navigator.clipboard?.writeText(storyboard.markdown);
-                  onToast('分镜脚本 Markdown 已复制到剪贴板');
-                }}
-              >
-                📋 复制 Markdown
-              </button>
-              <button
-                type="button"
-                className="btn btn-primary"
-                onClick={() => {
-                  onUpdateDream({
-                    ...dream,
-                    novelChapters: [
-                      ...dream.novelChapters,
-                      {
-                        id: `ch_sb_${Date.now()}`,
-                        title: `${storyboard.title} · 分镜脚本`,
-                        body: storyboard.markdown,
-                        createdAt: new Date().toISOString()
-                      }
-                    ]
-                  });
-                  onToast('已将分镜脚本沉淀为小说/衍生章节');
-                  setStoryboard(null);
-                }}
-              >
-                📖 存入衍生章节
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      <StoryboardModal
+        dream={dream}
+        storyboard={storyboard}
+        mediaList={mediaList}
+        mediaUrls={mediaUrls}
+        mediaBusy={mediaBusy}
+        onClose={() => setStoryboard(null)}
+        onRenderPanel={(panelNo, visualPrompt) =>
+          void handleGenerateMedia('storyboard', visualPrompt, panelNo)
+        }
+        onRenderAllPanels={() => void handleRenderAllPanels()}
+        onSaveAsChapter={(chapterTitle, body) => {
+          onUpdateDream({
+            ...dream,
+            novelChapters: [
+              ...dream.novelChapters,
+              {
+                id: `ch_sb_${Date.now()}`,
+                title: chapterTitle,
+                body,
+                createdAt: new Date().toISOString()
+              }
+            ]
+          });
+          onToast('已将分镜脚本沉淀为小说/衍生章节');
+          setStoryboard(null);
+        }}
+        onToast={onToast}
+      />
     </>
   );
 };

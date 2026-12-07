@@ -1,3 +1,4 @@
+use crate::core::zip_util::build_zip_stored;
 use crate::db::Database;
 use crate::error::{AppError, AppResult};
 use crate::models::{SeriesBibleEntryDto, SeriesBibleUpsertInput};
@@ -135,83 +136,6 @@ fn text_to_paragraphs(text: &str) -> String {
         .map(|l| format!("<p>{}</p>", xml_escape(l)))
         .collect::<Vec<_>>()
         .join("\n")
-}
-
-fn crc32_ieee(data: &[u8]) -> u32 {
-    let mut crc = 0xFFFF_FFFFu32;
-    for &b in data {
-        crc ^= b as u32;
-        for _ in 0..8 {
-            let mask = (crc & 1).wrapping_neg();
-            crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
-        }
-    }
-    !crc
-}
-
-/// 纯 Rust 无外部依赖生成标准未压缩 ZIP 归档（满足 EPUB `mimetype` 首项不压缩规范）
-fn build_zip_stored(files: &[(&str, &[u8])]) -> Vec<u8> {
-    let mut archive = Vec::new();
-    let mut central_dir = Vec::new();
-    let mut count = 0u16;
-
-    for (name, data) in files {
-        let name_bytes = name.as_bytes();
-        let crc = crc32_ieee(data);
-        let size = data.len() as u32;
-        let offset = archive.len() as u32;
-
-        // Local File Header
-        archive.extend_from_slice(&0x0403_4B50u32.to_le_bytes());
-        archive.extend_from_slice(&20u16.to_le_bytes()); // version needed
-        archive.extend_from_slice(&0x0800u16.to_le_bytes()); // UTF-8 filename flag
-        archive.extend_from_slice(&0u16.to_le_bytes()); // compression 0 (stored)
-        archive.extend_from_slice(&0u16.to_le_bytes()); // mod time
-        archive.extend_from_slice(&0x5421u16.to_le_bytes()); // mod date
-        archive.extend_from_slice(&crc.to_le_bytes());
-        archive.extend_from_slice(&size.to_le_bytes());
-        archive.extend_from_slice(&size.to_le_bytes());
-        archive.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
-        archive.extend_from_slice(&0u16.to_le_bytes()); // extra len
-        archive.extend_from_slice(name_bytes);
-        archive.extend_from_slice(data);
-
-        // Central Directory Header
-        central_dir.extend_from_slice(&0x0201_4B50u32.to_le_bytes());
-        central_dir.extend_from_slice(&20u16.to_le_bytes());
-        central_dir.extend_from_slice(&20u16.to_le_bytes());
-        central_dir.extend_from_slice(&0x0800u16.to_le_bytes());
-        central_dir.extend_from_slice(&0u16.to_le_bytes());
-        central_dir.extend_from_slice(&0u16.to_le_bytes());
-        central_dir.extend_from_slice(&0x5421u16.to_le_bytes());
-        central_dir.extend_from_slice(&crc.to_le_bytes());
-        central_dir.extend_from_slice(&size.to_le_bytes());
-        central_dir.extend_from_slice(&size.to_le_bytes());
-        central_dir.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
-        central_dir.extend_from_slice(&0u16.to_le_bytes());
-        central_dir.extend_from_slice(&0u16.to_le_bytes());
-        central_dir.extend_from_slice(&0u16.to_le_bytes());
-        central_dir.extend_from_slice(&0u16.to_le_bytes());
-        central_dir.extend_from_slice(&0u32.to_le_bytes());
-        central_dir.extend_from_slice(&offset.to_le_bytes());
-        central_dir.extend_from_slice(name_bytes);
-        count = count.saturating_add(1);
-    }
-
-    let cd_offset = archive.len() as u32;
-    let cd_size = central_dir.len() as u32;
-    archive.extend_from_slice(&central_dir);
-
-    // End of Central Directory
-    archive.extend_from_slice(&0x0605_4B50u32.to_le_bytes());
-    archive.extend_from_slice(&0u16.to_le_bytes());
-    archive.extend_from_slice(&0u16.to_le_bytes());
-    archive.extend_from_slice(&count.to_le_bytes());
-    archive.extend_from_slice(&count.to_le_bytes());
-    archive.extend_from_slice(&cd_size.to_le_bytes());
-    archive.extend_from_slice(&cd_offset.to_le_bytes());
-    archive.extend_from_slice(&0u16.to_le_bytes());
-    archive
 }
 
 struct BookChapter {
