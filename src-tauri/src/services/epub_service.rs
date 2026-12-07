@@ -2,7 +2,7 @@ use crate::core::zip_util::build_zip_stored;
 use crate::db::Database;
 use crate::error::{AppError, AppResult};
 use crate::models::{SeriesBibleEntryDto, SeriesBibleUpsertInput};
-use crate::services::{media_service, vault_service};
+use crate::services::{audio_service, media_service, vault_service};
 use chrono::Utc;
 use rusqlite::params;
 use std::path::Path;
@@ -465,23 +465,31 @@ pub fn export_series_epub_to_file(
     Ok(bytes.len())
 }
 
-pub fn export_series_book_html_to_file(
-    db: &Database,
-    series_id: &str,
-    file_path: &str,
-) -> AppResult<usize> {
-    let clean_path = file_path.trim();
-    if clean_path.is_empty() {
-        return Err(AppError::Validation("导出路径不能为空".into()));
-    }
-    let (series_title, series_desc, chapters, _) = prepare_series_book(db, series_id, false)?;
+pub fn build_series_book_html(db: &Database, series_id: &str) -> AppResult<String> {
+    let (series_title, series_desc, chapters, embedded_images) =
+        prepare_series_book(db, series_id, true)?;
     let sections = chapters
         .iter()
-        .map(|ch| format!("<section class=\"chapter\"><h1>{}</h1>{}</section>", xml_escape(&ch.title), ch.body_html))
+        .map(|ch| {
+            let mut body_html = ch.body_html.clone();
+            for img in &embedded_images {
+                let needle = format!("src=\"{}\"", xml_escape(&img.href));
+                if body_html.contains(&needle) {
+                    let b64 = audio_service::base64_encode(&img.bytes);
+                    let data_uri = format!("src=\"data:{};base64,{b64}\"", img.mime_type);
+                    body_html = body_html.replace(&needle, &data_uri);
+                }
+            }
+            format!(
+                "<section class=\"chapter\"><h1>{}</h1>{}</section>",
+                xml_escape(&ch.title),
+                body_html
+            )
+        })
         .collect::<Vec<_>>()
         .join("\n<hr/>\n");
 
-    let html = format!(
+    Ok(format!(
         r#"<!doctype html>
 <html lang="zh-CN">
 <head>
@@ -494,6 +502,9 @@ pub fn export_series_book_html_to_file(
   .chapter {{ page-break-after: always; padding-bottom: 24px; }}
   h1 {{ font-size: 22px; }} h2 {{ font-size: 17px; color: #334155; }}
   p {{ text-indent: 2em; }} p.meta, p.intro {{ text-indent: 0; color: #64748b; font-size: 13px; }}
+  figure.dream-figure {{ margin: 1.2em 0; text-align: center; page-break-inside: avoid; }}
+  figure.dream-figure img {{ max-width: 100%; height: auto; border-radius: 8px; box-shadow: 0 6px 20px rgba(15, 23, 42, 0.12); }}
+  figure.dream-figure figcaption {{ font-size: 12px; color: #64748b; margin-top: 6px; }}
   @media print {{ body {{ margin: 0; }} .chapter {{ page-break-after: always; }} }}
 </style>
 </head>
@@ -510,7 +521,19 @@ pub fn export_series_book_html_to_file(
         xml_escape(&series_title),
         xml_escape(&series_desc),
         sections
-    );
+    ))
+}
+
+pub fn export_series_book_html_to_file(
+    db: &Database,
+    series_id: &str,
+    file_path: &str,
+) -> AppResult<usize> {
+    let clean_path = file_path.trim();
+    if clean_path.is_empty() {
+        return Err(AppError::Validation("导出路径不能为空".into()));
+    }
+    let html = build_series_book_html(db, series_id)?;
 
     let target = Path::new(clean_path);
     if let Some(parent) = target.parent().filter(|p| !p.as_os_str().is_empty()) {
@@ -603,6 +626,10 @@ mod tests {
                 && String::from_utf8_lossy(b).contains("<img src=\"images/med_epub_cover.png\"")
         });
         assert!(has_img_tag);
+
+        let html = build_series_book_html(&db, "s1").expect("build html with inline base64");
+        assert!(html.contains("<figure class=\"dream-figure\">"));
+        assert!(html.contains("data:image/png;base64,"));
 
         drop(db);
         let _ = std::fs::remove_dir_all(&tmp);

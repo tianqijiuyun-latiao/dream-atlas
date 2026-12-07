@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { listen } from '@tauri-apps/api/event';
 import { DEFAULT_BUILTIN_SKILLS } from '../core/skillMarkdown';
 import { AgentSkillDto, AgentSkillMode, getDreamDisplayTitle } from '../types/domain';
@@ -13,35 +14,52 @@ interface AgentViewProps {
 }
 
 export const AgentView: React.FC<AgentViewProps> = ({ onOpenDream, onOpenSettings }) => {
-  const vault = useVaultStore(s => s.vault);
-  const providers = useVaultStore(s => s.providers);
-  const agentSkills = useVaultStore(s => s.agentSkills);
-  const agentSessions = useVaultStore(s => s.agentSessions);
-  const activeSessionId = useVaultStore(s => s.activeAgentSessionId);
-  const agentMessages = useVaultStore(s => s.agentMessages);
-  const agentBusy = useVaultStore(s => s.agentBusy);
-  const agentStreamingText = useVaultStore(s => s.agentStreamingText);
-  const agentStreamId = useVaultStore(s => s.agentStreamId);
-  const agentPendingUserMessage = useVaultStore(s => s.agentPendingUserMessage);
-  const agentStreamingSessionId = useVaultStore(s => s.agentStreamingSessionId);
-  const toast = useVaultStore(s => s.toast);
-
-  const loadAgentSkills = useVaultStore(s => s.loadAgentSkills);
-  const upsertAgentSkill = useVaultStore(s => s.upsertAgentSkill);
-  const deleteAgentSkill = useVaultStore(s => s.deleteAgentSkill);
-  const resetAgentSkill = useVaultStore(s => s.resetAgentSkill);
-  const loadAgentSessions = useVaultStore(s => s.loadAgentSessions);
-  const createAgentSession = useVaultStore(s => s.createAgentSession);
-  const selectAgentSession = useVaultStore(s => s.selectAgentSession);
-  const deleteAgentSession = useVaultStore(s => s.deleteAgentSession);
-  const sendAgentMessage = useVaultStore(s => s.sendAgentMessage);
-  const appendAgentStreamDelta = useVaultStore(s => s.appendAgentStreamDelta);
-  const cancelAgentStream = useVaultStore(s => s.cancelAgentStream);
-  const applyAgentAction = useVaultStore(s => s.applyAgentAction);
-  const activateProvider = useVaultStore(s => s.activateProvider);
-  const upsertProvider = useVaultStore(s => s.upsertProvider);
-  const switchToLocalOllama = useVaultStore(s => s.switchToLocalOllama);
-  const addManualEntity = useVaultStore(s => s.addManualEntity);
+  const {
+    vault,
+    providers,
+    agentSkills,
+    agentSessions,
+    activeSessionId,
+    agentMessages,
+    agentBusy,
+    agentStreamingText,
+    agentStreamId,
+    agentPendingUserMessage,
+    agentStreamingSessionId
+  } = useVaultStore(
+    useShallow(s => ({
+      vault: s.vault,
+      providers: s.providers,
+      agentSkills: s.agentSkills,
+      agentSessions: s.agentSessions,
+      activeSessionId: s.activeAgentSessionId,
+      agentMessages: s.agentMessages,
+      agentBusy: s.agentBusy,
+      agentStreamingText: s.agentStreamingText,
+      agentStreamId: s.agentStreamId,
+      agentPendingUserMessage: s.agentPendingUserMessage,
+      agentStreamingSessionId: s.agentStreamingSessionId
+    }))
+  );
+  const {
+    toast,
+    loadAgentSkills,
+    upsertAgentSkill,
+    deleteAgentSkill,
+    resetAgentSkill,
+    loadAgentSessions,
+    createAgentSession,
+    selectAgentSession,
+    deleteAgentSession,
+    sendAgentMessage,
+    appendAgentStreamDelta,
+    cancelAgentStream,
+    applyAgentAction,
+    activateProvider,
+    upsertProvider,
+    switchToLocalOllama,
+    addManualEntity
+  } = useVaultStore.getState();
 
   const activeSession = useMemo(
     () => agentSessions.find(s => s.id === activeSessionId) ?? null,

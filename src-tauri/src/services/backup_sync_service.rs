@@ -26,6 +26,25 @@ const SETTING_WD_INCLUDE_MEDIA: &str = "webdav_include_media";
 const SETTING_WD_LAST_ETAG: &str = "webdav_last_remote_etag";
 const SETTING_WD_LAST_SYNC_AT: &str = "webdav_last_sync_at";
 const SETTING_WD_LAST_STATUS: &str = "webdav_last_status";
+const MAX_MEDIA_BUNDLE_BYTES: usize = 200 * 1024 * 1024;
+
+const MACHINE_LOCAL_SETTING_KEYS: &[&str] = &[
+    "watch_dir",
+    "whisper_bin_path",
+    "whisper_model_path",
+    "ollama_path",
+    "webdav_enabled",
+    "webdav_endpoint",
+    "webdav_username",
+    "webdav_remote_path",
+    "webdav_include_media",
+    "close_to_tray",
+    "zen_hotkey",
+    "desktop_autostart",
+    "update_channel",
+    "auto_check_updates",
+    "update_skipped_version",
+];
 
 /// 使用 Argon2id 从用户主口令派生 256-bit 对称密钥，并以 AES-256-GCM 封装端到端加密载荷。
 /// 格式: `[7B MAGIC ("DAENC01" | "DAENC02")] [16B Salt] [12B Nonce] [Ciphertext + 16B Tag]`
@@ -139,6 +158,12 @@ pub fn pack_vault_bundle_zip(db: &Database, snapshot_path: &Path) -> AppResult<(
     if let Some(root) = db.data_dir() {
         collect_subdir_files(&root, "audio", &mut media_entries);
         collect_subdir_files(&root, "media/images", &mut media_entries);
+    }
+    let total_bytes: usize = db_bytes.len() + media_entries.iter().map(|(_, b)| b.len()).sum::<usize>();
+    if total_bytes > MAX_MEDIA_BUNDLE_BYTES {
+        return Err(AppError::Validation(
+            "待同步的语音与图像总体积超过 200 MB 上限，建议清理旧录音或暂时关闭「同步媒体文件」后再上传".into(),
+        ));
     }
     let media_count = media_entries.len();
 
@@ -338,12 +363,63 @@ pub fn save_webdav_config(
     get_webdav_config(db)
 }
 
-fn webdav_client() -> AppResult<Client> {
+fn webdav_client(timeout_secs: u64) -> AppResult<Client> {
     Client::builder()
-        .timeout(Duration::from_secs(30))
+        .timeout(Duration::from_secs(timeout_secs))
         .user_agent("DreamAtlas-WebDAV-Sync/2.0")
         .build()
         .map_err(|e| AppError::Io(format!("初始化 WebDAV 客户端失败: {e}")))
+}
+
+fn snapshot_machine_local_settings(db: &Database) -> AppResult<Vec<(String, Option<String>)>> {
+    db.with_conn(|conn| {
+        let mut out = Vec::with_capacity(MACHINE_LOCAL_SETTING_KEYS.len());
+        for &key in MACHINE_LOCAL_SETTING_KEYS {
+            let val = vault_service::get_setting(conn, key)?;
+            out.push((key.to_string(), val));
+        }
+        Ok(out)
+    })
+}
+
+fn restore_machine_local_settings(
+    db: &Database,
+    saved: &[(String, Option<String>)],
+) -> AppResult<()> {
+    db.with_tx(|tx| {
+        for (key, val_opt) in saved {
+            match val_opt {
+                Some(v) => upsert_setting(tx, key, v)?,
+                None => {
+                    tx.execute("DELETE FROM app_settings WHERE key = ?1", params![key])?;
+                }
+            }
+        }
+        Ok(())
+    })
+}
+
+pub fn restore_bundle_preserving_local_settings(
+    db: &Database,
+    is_v2_bundle: bool,
+    plaintext: &[u8],
+) -> AppResult<usize> {
+    let local_snapshot = snapshot_machine_local_settings(db)?;
+    let restored_media = if is_v2_bundle {
+        unpack_vault_bundle_zip(db, plaintext)?
+    } else {
+        let temp_restore = db
+            .backup_dir()
+            .join(format!("webdav-pull-{}.db", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(db.backup_dir())?;
+        std::fs::write(&temp_restore, plaintext)?;
+        let restore_res = db.restore_from_snapshot(&temp_restore);
+        let _ = std::fs::remove_file(&temp_restore);
+        restore_res?;
+        0
+    };
+    restore_machine_local_settings(db, &local_snapshot)?;
+    Ok(restored_media)
 }
 
 fn load_credentials_for_request(
@@ -401,7 +477,7 @@ async fn ensure_remote_parent_dirs(
 pub async fn test_webdav_connection(db: &Database) -> AppResult<String> {
     let (cfg, password, _) = load_credentials_for_request(db, None)?;
     let url = format!("{}/", cfg.endpoint.trim().trim_end_matches('/'));
-    let client = webdav_client()?;
+    let client = webdav_client(15)?;
     let method = Method::from_bytes(b"OPTIONS")
         .map_err(|e| AppError::Internal(format!("WebDAV 方法无效: {e}")))?;
     let resp = client
@@ -448,8 +524,8 @@ pub async fn push_encrypted_to_webdav(
         .ok_or_else(|| AppError::Validation("请先设置 6 位以上的端到端加密口令".into()))?;
     let target_url = normalize_remote_url(&cfg.endpoint, &cfg.remote_path)?;
 
-    let client = webdav_client()?;
-    if let Ok(head_resp) = client
+    let meta_client = webdav_client(15)?;
+    if let Ok(head_resp) = meta_client
         .head(&target_url)
         .basic_auth(&cfg.username, Some(&password))
         .send()
@@ -464,6 +540,7 @@ pub async fn push_encrypted_to_webdav(
             force,
         )?;
     }
+    let client = webdav_client(180)?;
 
     // 生成干净一致性 SQLite 快照，并按配置打包 DAENC02 媒体归档或 DAENC01 纯数据库
     let snap = db.backup_wal_snapshot(None)?;
@@ -550,7 +627,7 @@ pub async fn pull_encrypted_from_webdav(
         .ok_or_else(|| AppError::Validation("请输入加密同步口令以解密拉取".into()))?;
     let target_url = normalize_remote_url(&cfg.endpoint, &cfg.remote_path)?;
 
-    let client = webdav_client()?;
+    let client = webdav_client(180)?;
     let resp = client
         .get(&target_url)
         .basic_auth(&cfg.username, Some(&password))
@@ -577,19 +654,7 @@ pub async fn pull_encrypted_from_webdav(
     let remote_size = encrypted_blob.len() as u64;
     let (is_v2_bundle, plaintext) = decrypt_bytes_e2e_versioned(&encrypted_blob, &passphrase)?;
 
-    let restored_media = if is_v2_bundle {
-        unpack_vault_bundle_zip(db, &plaintext)?
-    } else {
-        let temp_restore = db
-            .backup_dir()
-            .join(format!("webdav-pull-{}.db", uuid::Uuid::new_v4().simple()));
-        std::fs::create_dir_all(db.backup_dir())?;
-        std::fs::write(&temp_restore, &plaintext)?;
-        let restore_res = db.restore_from_snapshot(&temp_restore);
-        let _ = std::fs::remove_file(&temp_restore);
-        restore_res?;
-        0
-    };
+    let restored_media = restore_bundle_preserving_local_settings(db, is_v2_bundle, &plaintext)?;
 
     let now = Utc::now().to_rfc3339();
     let msg = if is_v2_bundle {
@@ -690,5 +755,69 @@ mod tests {
         assert!(detect_remote_conflict(Some("\"e1\""), Some("\"e2\""), true, true).is_ok());
         assert!(detect_remote_conflict(None, Some("\"e2\""), true, false).is_err());
         assert!(detect_remote_conflict(None, Some("\"e2\""), true, true).is_ok());
+    }
+
+    #[test]
+    fn pull_restore_preserves_machine_local_settings() {
+        let tmp_a = std::env::temp_dir().join(format!(
+            "dream_atlas_wd_a_{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let tmp_b = std::env::temp_dir().join(format!(
+            "dream_atlas_wd_b_{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let db_a = Database::open(&tmp_a).unwrap();
+        let db_b = Database::open(&tmp_b).unwrap();
+
+        db_a.with_tx(|tx| {
+            upsert_setting(tx, "watch_dir", r"C:\Users\Alice\Dreams")?;
+            upsert_setting(tx, "desktop_autostart", "0")?;
+            upsert_setting(tx, "webdav_endpoint", "https://dav.alice.example/")?;
+            upsert_setting(tx, "lucid_prefs_json", r#"{"enabled":true,"intervalMinutes":60,"startHour":8,"endHour":23,"pinnedSigns":["镜子"]}"#)?;
+            Ok(())
+        })
+        .unwrap();
+
+        db_b.with_tx(|tx| {
+            upsert_setting(tx, "watch_dir", r"D:\Bob\Inbox")?;
+            upsert_setting(tx, "desktop_autostart", "1")?;
+            upsert_setting(tx, "webdav_endpoint", "https://dav.bob.example/")?;
+            Ok(())
+        })
+        .unwrap();
+
+        let snap_a = db_a.backup_wal_snapshot(None).unwrap();
+        let raw_a = std::fs::read(&snap_a.snapshot_path).unwrap();
+        let _ = std::fs::remove_file(&snap_a.snapshot_path);
+
+        restore_bundle_preserving_local_settings(&db_b, false, &raw_a).unwrap();
+
+        db_b.with_conn(|conn| {
+            // 本机路径与开关保持 Device B 原值
+            assert_eq!(
+                vault_service::get_setting(conn, "watch_dir")?.as_deref(),
+                Some(r"D:\Bob\Inbox")
+            );
+            assert_eq!(
+                vault_service::get_setting(conn, "desktop_autostart")?.as_deref(),
+                Some("1")
+            );
+            assert_eq!(
+                vault_service::get_setting(conn, "webdav_endpoint")?.as_deref(),
+                Some("https://dav.bob.example/")
+            );
+            // 非本机独占的清醒梦偏好随云端同步过来
+            assert!(vault_service::get_setting(conn, "lucid_prefs_json")?
+                .unwrap_or_default()
+                .contains("镜子"));
+            Ok(())
+        })
+        .unwrap();
+
+        drop(db_a);
+        drop(db_b);
+        let _ = std::fs::remove_dir_all(&tmp_a);
+        let _ = std::fs::remove_dir_all(&tmp_b);
     }
 }

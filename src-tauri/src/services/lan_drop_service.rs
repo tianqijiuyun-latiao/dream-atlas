@@ -5,11 +5,12 @@ use crate::services::{audio_service, vault_service};
 use chrono::Utc;
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
-use std::net::UdpSocket;
+use std::net::{Ipv4Addr, UdpSocket};
 use std::sync::{
     atomic::{AtomicBool, AtomicU64, Ordering},
     Arc, Mutex,
 };
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -45,6 +46,44 @@ struct RunningServer {
     received_count: Arc<AtomicU64>,
     stop_flag: Arc<AtomicBool>,
     shutdown_tx: Option<oneshot::Sender<()>>,
+}
+
+#[derive(Default)]
+struct PinGuardState {
+    failures: u32,
+    locked_until: Option<Instant>,
+}
+
+const PIN_MAX_ATTEMPTS: u32 = 5;
+const PIN_LOCK_DURATION: Duration = Duration::from_secs(30);
+
+fn is_pin_locked(guard: &Mutex<PinGuardState>) -> bool {
+    if let Ok(mut st) = guard.lock() {
+        if let Some(until) = st.locked_until {
+            if Instant::now() < until {
+                return true;
+            }
+            st.locked_until = None;
+            st.failures = 0;
+        }
+    }
+    false
+}
+
+fn record_pin_failure(guard: &Mutex<PinGuardState>) {
+    if let Ok(mut st) = guard.lock() {
+        st.failures = st.failures.saturating_add(1);
+        if st.failures >= PIN_MAX_ATTEMPTS {
+            st.locked_until = Some(Instant::now() + PIN_LOCK_DURATION);
+        }
+    }
+}
+
+fn reset_pin_failures(guard: &Mutex<PinGuardState>) {
+    if let Ok(mut st) = guard.lock() {
+        st.failures = 0;
+        st.locked_until = None;
+    }
 }
 
 pub struct LanDropManager {
@@ -126,11 +165,13 @@ impl LanDropManager {
 
         let received_count = Arc::new(AtomicU64::new(0));
         let stop_flag = Arc::new(AtomicBool::new(false));
+        let pin_guard = Arc::new(Mutex::new(PinGuardState::default()));
         let (tx, mut rx) = oneshot::channel::<()>();
 
         let srv_pin = pin.clone();
         let srv_count = Arc::clone(&received_count);
         let srv_stop = Arc::clone(&stop_flag);
+        let srv_guard = Arc::clone(&pin_guard);
 
         tokio::spawn(async move {
             loop {
@@ -146,8 +187,13 @@ impl LanDropManager {
                                 let app_c = app.clone();
                                 let pin_c = srv_pin.clone();
                                 let cnt_c = Arc::clone(&srv_count);
+                                let guard_c = Arc::clone(&srv_guard);
                                 tokio::spawn(async move {
-                                    let _ = handle_connection(stream, db_c, app_c, pin_c, cnt_c).await;
+                                    let _ = tokio::time::timeout(
+                                        Duration::from_secs(30),
+                                        handle_connection(stream, db_c, app_c, pin_c, cnt_c, guard_c),
+                                    )
+                                    .await;
                                 });
                             }
                             Err(_) => break,
@@ -214,19 +260,63 @@ fn detect_local_lan_ip() -> Option<String> {
     }
 }
 
-fn is_usable_lan_ipv4(ip: &std::net::Ipv4Addr) -> bool {
+fn is_usable_lan_ipv4(ip: &Ipv4Addr) -> bool {
     !ip.is_loopback() && !ip.is_link_local() && !ip.is_unspecified() && !ip.is_multicast()
 }
 
-fn is_rfc1918_private(ip: &std::net::Ipv4Addr) -> bool {
+fn is_rfc1918_private(ip: &Ipv4Addr) -> bool {
     let [a, b, ..] = ip.octets();
-    a == 192 && b == 168 || a == 10 || (a == 172 && (16..=31).contains(&b))
+    (a == 192 && b == 168) || a == 10 || (a == 172 && (16..=31).contains(&b))
 }
 
-fn detect_all_local_ipv4s(primary: Option<&str>) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    let mut push_ip = |s: &str| {
-        if let Ok(ip) = s.trim().parse::<std::net::Ipv4Addr>() {
+fn lan_ip_priority(ip: &Ipv4Addr) -> u8 {
+    let [a, b, _, d] = ip.octets();
+    // Clash / Mihomo / 基准测试虚拟 TUN 网段 (198.18.0.0/15) 排最末
+    if a == 198 && (b == 18 || b == 19) {
+        return 4;
+    }
+    // CGNAT / Tailscale 等虚拟组网段 (100.64.0.0/10) 仅次之
+    if a == 100 && (64..=127).contains(&b) {
+        return 3;
+    }
+    if is_rfc1918_private(ip) {
+        // 常见虚拟网卡 / WSL2 / Hyper-V / Docker 网关通常以 .1 结尾，优先实体机分配的非 .1 局域网 IP
+        if d == 1 {
+            1
+        } else {
+            0
+        }
+    } else {
+        2
+    }
+}
+
+fn parse_ipconfig_ipv4_lines(text: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    for line in text.lines() {
+        if !(line.contains("IPv4") || line.contains("IP Address")) {
+            continue;
+        }
+        if let Some((_, rhs)) = line.split_once(':') {
+            // 兼容英文 "(Preferred)" 与中文 Windows "(首选)"
+            let cand = rhs.split('(').next().unwrap_or(rhs).trim();
+            if let Ok(ip) = cand.parse::<Ipv4Addr>() {
+                if is_usable_lan_ipv4(&ip) {
+                    let s = ip.to_string();
+                    if !found.contains(&s) {
+                        found.push(s);
+                    }
+                }
+            }
+        }
+    }
+    found
+}
+
+fn rank_and_sort_ips(raw_ips: Vec<String>, primary: Option<&str>) -> Vec<String> {
+    let mut out = Vec::new();
+    for s in raw_ips {
+        if let Ok(ip) = s.trim().parse::<Ipv4Addr>() {
             if is_usable_lan_ipv4(&ip) {
                 let norm = ip.to_string();
                 if !out.contains(&norm) {
@@ -234,10 +324,27 @@ fn detect_all_local_ipv4s(primary: Option<&str>) -> Vec<String> {
                 }
             }
         }
-    };
+    }
 
+    out.sort_by_key(|s| {
+        let rank = s
+            .parse::<Ipv4Addr>()
+            .map(|ip| lan_ip_priority(&ip))
+            .unwrap_or(5);
+        let not_primary = if primary == Some(s.as_str()) { 0u8 } else { 1u8 };
+        (rank, not_primary, s.clone())
+    });
+
+    if out.is_empty() {
+        out.push("127.0.0.1".to_string());
+    }
+    out
+}
+
+fn detect_all_local_ipv4s(primary: Option<&str>) -> Vec<String> {
+    let mut raw: Vec<String> = Vec::new();
     if let Some(p) = primary {
-        push_ip(p);
+        raw.push(p.to_string());
     }
 
     #[cfg(target_os = "windows")]
@@ -249,15 +356,7 @@ fn detect_all_local_ipv4s(primary: Option<&str>) -> Vec<String> {
             .output()
         {
             let text = String::from_utf8_lossy(&output.stdout);
-            for line in text.lines() {
-                if !(line.contains("IPv4") || line.contains("IP Address")) {
-                    continue;
-                }
-                if let Some((_, rhs)) = line.split_once(':') {
-                    let cand = rhs.trim().trim_end_matches("(Preferred)").trim();
-                    push_ip(cand);
-                }
-            }
+            raw.extend(parse_ipconfig_ipv4_lines(&text));
         }
     }
 
@@ -266,27 +365,12 @@ fn detect_all_local_ipv4s(primary: Option<&str>) -> Vec<String> {
         if let Ok(output) = std::process::Command::new("hostname").arg("-I").output() {
             let text = String::from_utf8_lossy(&output.stdout);
             for token in text.split_whitespace() {
-                push_ip(token);
+                raw.push(token.to_string());
             }
         }
     }
 
-    // 主出口 IP 保持首位，其余优先排私有局域网段
-    if out.len() > 1 {
-        let first = out.remove(0);
-        out.sort_by_key(|s| {
-            let priv_rank = s
-                .parse::<std::net::Ipv4Addr>()
-                .map(|ip| if is_rfc1918_private(&ip) { 0 } else { 1 })
-                .unwrap_or(2);
-            (priv_rank, s.clone())
-        });
-        out.insert(0, first);
-    }
-    if out.is_empty() {
-        out.push("127.0.0.1".to_string());
-    }
-    out
+    rank_and_sort_ips(raw, primary)
 }
 
 fn generate_6_digit_pin() -> String {
@@ -324,14 +408,19 @@ async fn handle_connection(
     app: Option<AppHandle>,
     expected_pin: String,
     received_count: Arc<AtomicU64>,
+    pin_guard: Arc<Mutex<PinGuardState>>,
 ) -> std::io::Result<()> {
     let mut buf = Vec::with_capacity(4096);
     let mut tmp = [0u8; 4096];
     let header_end;
 
-    // 1) 读取 HTTP 请求头（限制头不超过 32 KB）
+    // 1) 读取 HTTP 请求头（限制头不超过 32 KB，单次读取超时 10s）
     loop {
-        let n = stream.read(&mut tmp).await?;
+        let n = match tokio::time::timeout(Duration::from_secs(10), stream.read(&mut tmp)).await {
+            Ok(Ok(v)) => v,
+            Ok(Err(e)) => return Err(e),
+            Err(_) => return Ok(()),
+        };
         if n == 0 {
             return Ok(());
         }
@@ -391,7 +480,12 @@ async fn handle_connection(
 
     if method == "POST" && path == "/api/drop" {
         while buf.len() < header_end + content_len {
-            let n = stream.read(&mut tmp).await?;
+            let n = match tokio::time::timeout(Duration::from_secs(10), stream.read(&mut tmp)).await
+            {
+                Ok(Ok(v)) => v,
+                Ok(Err(e)) => return Err(e),
+                Err(_) => break,
+            };
             if n == 0 {
                 break;
             }
@@ -411,7 +505,18 @@ async fn handle_connection(
             }
         };
 
+        if is_pin_locked(&pin_guard) {
+            return write_http_response(
+                &mut stream,
+                "429 Too Many Requests",
+                "application/json; charset=utf-8",
+                r#"{"ok":false,"error":"PIN 错误次数过多，请 30 秒后重试"}"#.as_bytes(),
+            )
+            .await;
+        }
+
         if payload.pin.trim() != expected_pin {
+            record_pin_failure(&pin_guard);
             return write_http_response(
                 &mut stream,
                 "401 Unauthorized",
@@ -420,6 +525,7 @@ async fn handle_connection(
             )
             .await;
         }
+        reset_pin_failures(&pin_guard);
 
         let audio_rel = match payload.audio_wav_base64.as_deref() {
             Some(b64) if !b64.trim().is_empty() => match audio_service::save_audio_wav(&db, b64) {
@@ -586,5 +692,57 @@ mod tests {
 
         let stopped = mgr.stop();
         assert!(!stopped.running);
+    }
+
+    #[test]
+    fn lan_ip_ranking_demotes_tun_and_parses_localized_ipconfig_lines() {
+        let sample = "\
+   IPv4 地址 . . . . . . . . . . . . : 198.18.0.1(首选) \r\n\
+   Autoconfiguration IPv4 Address. . : 169.254.225.68\r\n\
+   IPv4 Address. . . . . . . . . . . : 172.24.224.1(Preferred)\r\n\
+   IPv4 地址 . . . . . . . . . . . . : 192.168.1.18(首选)\r\n";
+        let parsed = parse_ipconfig_ipv4_lines(sample);
+        assert!(parsed.contains(&"192.168.1.18".to_string()));
+        assert!(!parsed.contains(&"169.254.225.68".to_string()));
+
+        let ranked = rank_and_sort_ips(parsed, Some("198.18.0.1"));
+        assert_eq!(ranked.first().map(String::as_str), Some("192.168.1.18"));
+        assert_eq!(ranked.last().map(String::as_str), Some("198.18.0.1"));
+    }
+
+    #[tokio::test]
+    async fn lan_drop_rate_limits_repeated_wrong_pin() {
+        let db = Arc::new(Database::open_in_memory().unwrap());
+        let mgr = LanDropManager::new();
+        let st = mgr.start(None, Arc::clone(&db)).await.expect("start lan drop");
+
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let url = format!("http://127.0.0.1:{}/api/drop", st.port);
+
+        for _ in 0..5 {
+            let resp = client
+                .post(&url)
+                .json(&serde_json::json!({
+                    "pin": "000000",
+                    "content": "wrong pin test"
+                }))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), reqwest::StatusCode::UNAUTHORIZED);
+        }
+
+        let locked_resp = client
+            .post(&url)
+            .json(&serde_json::json!({
+                "pin": st.pin,
+                "content": "locked even with right pin"
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(locked_resp.status(), reqwest::StatusCode::TOO_MANY_REQUESTS);
+
+        let _ = mgr.stop();
     }
 }

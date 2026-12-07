@@ -1,7 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { getDreamAura } from '../core/aura';
 import { findDuplicateDream, suggestUniqueDreamTitle } from '../core/dreamTitle';
-import { computeSimilarDreams } from '../core/similarity';
 import { bridge, isTauriRuntime } from '../services/bridge';
 import { STORY_TREES } from '../services/seedData';
 import {
@@ -26,11 +25,11 @@ import {
 } from '../types/domain';
 import { AudioWaveformPlayer } from './AudioWaveformPlayer';
 import { DreamEditor } from './DreamEditor';
-import { RichText } from './RichText';
-import { SensoryRadar } from './SensoryRadar';
 import { AmbientSoundPopover } from './workbench/AmbientSoundPopover';
-import { DreamVisualStudio } from './workbench/DreamVisualStudio';
 import { StoryboardModal } from './workbench/StoryboardModal';
+import { WorkbenchAiChatTab } from './workbench/WorkbenchAiChatTab';
+import { StorySession, WorkbenchDerivativeTab } from './workbench/WorkbenchDerivativeTab';
+import { WorkbenchEntitiesTab } from './workbench/WorkbenchEntitiesTab';
 
 interface WorkbenchViewProps {
   dream: DreamRecordDto;
@@ -64,22 +63,6 @@ interface WorkbenchViewProps {
   onOpenSettings: () => void;
   onToast: (msg: string) => void;
 }
-
-interface StorySession {
-  dreamId: string;
-  currentNode: string | null;
-  beats: string[];
-  aiChoices: string[] | null;
-  ended: boolean;
-}
-
-const RELATION_LABELS: Record<string, string> = {
-  sequel: '🎬 续集 / 连续剧情',
-  same_location: '📍 同一核心地标',
-  same_person: '👤 同一人物/NPC',
-  similar_vibe: '🌙 镜像 / 相似氛围',
-  shared_sensory: '🎧 同源感官共振'
-};
 
 export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
   dream,
@@ -255,50 +238,6 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
       active = false;
     };
   }, [dream.id, dream.rawContent]);
-
-  const entityMap = useMemo(() => new Map(entities.map(e => [e.id, e])), [entities]);
-  const dreamMap = useMemo(() => new Map(allDreams.map(d => [d.id, d])), [allDreams]);
-  const linkedEntities = useMemo(
-    () =>
-      dream.confirmedEntityIds
-        .map(id => entityMap.get(id))
-        .filter((e): e is EntityDto => Boolean(e)),
-    [dream.confirmedEntityIds, entityMap]
-  );
-
-  const localSimilar = useMemo(
-    () => computeSimilarDreams(dream, allDreams, entities),
-    [dream, allDreams, entities]
-  );
-
-  const mergedSimilar = useMemo(() => {
-    if (hybridSimilar.length > 0) {
-      return hybridSimilar
-        .map(item => {
-          const d = dreamMap.get(item.dreamId);
-          if (!d) return null;
-          return {
-            dream: d,
-            score: item.score,
-            matchKind: item.matchKind,
-            sharedNames: item.sharedNames
-          };
-        })
-        .filter((x): x is NonNullable<typeof x> => Boolean(x));
-    }
-    return localSimilar.map(item => ({
-      ...item,
-      matchKind: 'entity'
-    }));
-  }, [hybridSimilar, localSimilar, dreamMap]);
-
-  const myDreamRelations = useMemo(
-    () =>
-      dreamRelations.filter(
-        r => r.sourceDreamId === dream.id || r.targetDreamId === dream.id
-      ),
-    [dreamRelations, dream.id]
-  );
 
   const handleClickInlineEntity = (name: string) => {
     const found = entities.find(e => e.normalizedName === name.trim().toLowerCase());
@@ -960,589 +899,80 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
 
           <div className="inspector-body">
             {inspectorTab === 'graph' && (
-              <>
-                <div className="sec-card">
-                  <div className="sec-card-title">
-                    <span>📡 本梦感官拟真雷达</span>
-                  </div>
-                  <SensoryRadar sensory={dream.sensoryIntensities} size={180} />
-                </div>
-
-                <div className="sec-card">
-                  <div className="sec-card-title">
-                    <span>📌 本梦关联实体 ({linkedEntities.length})</span>
-                    <button
-                      className="btn btn-sm"
-                      disabled={aiBusy}
-                      onClick={() => onRunAiExtract(dream.id)}
-                    >
-                      {aiBusy ? '⏳ 提取中...' : '✨ AI 提取'}
-                    </button>
-                  </div>
-                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 10 }}>
-                    {linkedEntities.length > 0 ? (
-                      linkedEntities.map(e => (
-                        <span
-                          key={e.id}
-                          className="chip active"
-                          onClick={() => onOpenEntityInAtlas(e.id)}
-                          title="在图谱中查看"
-                        >
-                          {e.entityType === 'person' ? '@' : e.entityType === 'location' ? '📍' : '#'} {e.name}
-                          <span
-                            style={{ marginLeft: 4, opacity: 0.7 }}
-                            onClick={ev => {
-                              ev.stopPropagation();
-                              onUnlinkEntity(dream.id, e.id);
-                            }}
-                          >
-                            ✕
-                          </span>
-                        </span>
-                      ))
-                    ) : (
-                      <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-                        在正文输入 [[ 或 @ 即可联想，或手动添加
-                      </span>
-                    )}
-                  </div>
-                  <div style={{ display: 'flex', gap: 5 }}>
-                    <select
-                      className="input"
-                      style={{ width: 74, padding: 4 }}
-                      value={manualEntType}
-                      onChange={e => setManualEntType(e.target.value as EntityType)}
-                    >
-                      <option value="location">地点</option>
-                      <option value="person">人物</option>
-                      <option value="symbol">意象</option>
-                    </select>
-                    <input
-                      type="text"
-                      className="input"
-                      placeholder="手动添加实体..."
-                      style={{ flex: 1, minWidth: 0, padding: '4px 8px' }}
-                      value={manualEntName}
-                      onChange={e => setManualEntName(e.target.value)}
-                    />
-                    <button
-                      className="btn btn-sm"
-                      onClick={() => {
-                        if (!manualEntName.trim()) return;
-                        onAddManualEntity(dream.id, manualEntType, manualEntName.trim());
-                        setManualEntName('');
-                      }}
-                    >
-                      +
-                    </button>
-                  </div>
-
-                  {dream.aiSuggestions.length > 0 && (
-                    <>
-                      <div style={{ marginTop: 10, fontSize: 11.5, color: 'var(--accent-primary)' }}>
-                        AI 候选实体（待人工确认）：
-                      </div>
-                      {dream.aiSuggestions.map((sg, idx) => (
-                        <div key={`${sg.name}-${idx}`} className="ai-suggest-item">
-                          <span>
-                            {sg.type === 'person' ? '@' : '#'} <b>{sg.name}</b>{' '}
-                            <span style={{ color: 'var(--text-muted)' }}>({sg.typeLabel})</span>
-                          </span>
-                          <span style={{ display: 'flex', gap: 4 }}>
-                            <button
-                              className="btn btn-teal btn-sm"
-                              style={{ padding: '2px 6px' }}
-                              onClick={() => onAcceptAiCandidate(dream.id, idx)}
-                            >
-                              ✓
-                            </button>
-                            <button
-                              className="btn btn-ghost btn-sm"
-                              style={{ padding: '2px 6px' }}
-                              onClick={() => onRejectAiCandidate(dream.id, idx)}
-                            >
-                              ✕
-                            </button>
-                          </span>
-                        </div>
-                      ))}
-                    </>
-                  )}
-                </div>
-
-                <div className="sec-card">
-                  <div className="sec-card-title">
-                    <span>🎬 所属连续梦剧集</span>
-                    <span
-                      className="mini-tag"
-                      style={
-                        dream.seriesId
-                          ? { background: 'var(--accent-violet-soft)', color: 'var(--accent-violet)' }
-                          : undefined
-                      }
-                    >
-                      {dream.seriesId ? '已归入剧集' : '独立单梦'}
-                    </span>
-                  </div>
-                  <div className="insp-card-stack">
-                    <div className="insp-field">
-                      <div className="insp-field-label">
-                        <span>选择归属剧集</span>
-                      </div>
-                      <select
-                        className="insp-select"
-                        value={dream.seriesId ?? ''}
-                        onChange={e => onUpdateDream({ ...dream, seriesId: e.target.value || null })}
-                      >
-                        <option value="">暂未归入（独立单梦）</option>
-                        {series.map(s => (
-                          <option key={s.id} value={s.id}>
-                            《{s.name}》
-                          </option>
-                        ))}
-                      </select>
-                      {dream.seriesId && onOpenStoryBible && (
-                        <button
-                          type="button"
-                          className="btn btn-sm"
-                          style={{ marginTop: 6, width: '100%', justifyContent: 'center' }}
-                          onClick={() => onOpenStoryBible(dream.seriesId!)}
-                        >
-                          📖 打开设定圣经 · 导出 EPUB 电子书
-                        </button>
-                      )}
-                    </div>
-                    <div className="insp-field">
-                      <div className="insp-field-label">
-                        <span>快速新建并归入</span>
-                      </div>
-                      <div className="insp-action-row">
-                        <input
-                          type="text"
-                          className="input insp-input"
-                          placeholder="输入新连续剧集名称..."
-                          value={newSeriesName}
-                          onChange={e => setNewSeriesName(e.target.value)}
-                          onKeyDown={e => {
-                            if (e.key === 'Enter' && newSeriesName.trim() && !e.nativeEvent.isComposing) {
-                              e.preventDefault();
-                              onCreateSeriesForDream(dream.id, newSeriesName.trim());
-                              setNewSeriesName('');
-                            }
-                          }}
-                        />
-                        <button
-                          type="button"
-                          className="btn insp-btn"
-                          disabled={!newSeriesName.trim()}
-                          onClick={() => {
-                            if (!newSeriesName.trim()) return;
-                            onCreateSeriesForDream(dream.id, newSeriesName.trim());
-                            setNewSeriesName('');
-                          }}
-                        >
-                          + 创建
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-
-                <div className="sec-card">
-                  <div className="sec-card-title">
-                    <span>🔗 跨梦关联</span>
-                    <span
-                      className="mini-tag"
-                      style={
-                        myDreamRelations.length > 0
-                          ? { background: 'var(--accent-teal-soft)', color: 'var(--accent-teal)' }
-                          : undefined
-                      }
-                    >
-                      {myDreamRelations.length > 0 ? `${myDreamRelations.length} 条关联` : '独立梦境'}
-                    </span>
-                  </div>
-
-                  <div className="insp-card-stack">
-                    {onAddDreamRelation && allDreams.length > 1 && (
-                      <div className="insp-subpanel">
-                        <div className="insp-field">
-                          <div className="insp-field-label">
-                            <span>目标梦境</span>
-                            <span>可不选</span>
-                          </div>
-                          <select
-                            className="insp-select"
-                            value={relTargetId}
-                            onChange={e => setRelTargetId(e.target.value)}
-                          >
-                            <option value="">暂不关联（全新独立梦境）</option>
-                            {allDreams
-                              .filter(d => d.id !== dream.id)
-                              .map(d => (
-                                <option key={d.id} value={d.id}>
-                                  {getDreamDisplayTitle(d).text} ·{' '}
-                                  {d.dateType === 'exact'
-                                    ? d.dreamDate || '日期未填'
-                                    : d.fuzzyEra || '旧梦'}
-                                </option>
-                              ))}
-                          </select>
-                        </div>
-                        <div className="insp-field">
-                          <div className="insp-field-label">
-                            <span>关联类型</span>
-                          </div>
-                          <div className="insp-action-row">
-                            <select
-                              className="insp-select"
-                              value={relType}
-                              onChange={e => setRelType(e.target.value)}
-                            >
-                              {Object.entries(RELATION_LABELS).map(([k, lbl]) => (
-                                <option key={k} value={k}>
-                                  {lbl}
-                                </option>
-                              ))}
-                            </select>
-                            <button
-                              type="button"
-                              className="btn btn-primary insp-btn"
-                              disabled={!relTargetId}
-                              onClick={async () => {
-                                if (!relTargetId) return;
-                                await onAddDreamRelation(dream.id, relTargetId, relType);
-                                setRelTargetId('');
-                              }}
-                            >
-                              + 关联
-                            </button>
-                          </div>
-                        </div>
-                      </div>
-                    )}
-
-                    {myDreamRelations.length > 0 && (
-                      <div className="rel-chip-list">
-                        {myDreamRelations.map(rel => {
-                          const otherId =
-                            rel.sourceDreamId === dream.id ? rel.targetDreamId : rel.sourceDreamId;
-                          const other = dreamMap.get(otherId);
-                          if (!other) return null;
-                          return (
-                            <div key={rel.id} className="rel-chip-item">
-                              <span
-                                className="rel-chip-text"
-                                title={`${RELATION_LABELS[rel.relationType] ?? rel.relationType} → ${getDreamDisplayTitle(other).text}`}
-                                onClick={() => onOpenDream(other.id)}
-                              >
-                                {RELATION_LABELS[rel.relationType] ?? rel.relationType} →{' '}
-                                <b>{getDreamDisplayTitle(other).text}</b>
-                              </span>
-                              {onDeleteDreamRelation && (
-                                <button
-                                  type="button"
-                                  className="btn btn-ghost btn-sm"
-                                  style={{ padding: '0 4px', flexShrink: 0 }}
-                                  onClick={() => void onDeleteDreamRelation(rel.id)}
-                                >
-                                  ✕
-                                </button>
-                              )}
-                            </div>
-                          );
-                        })}
-                      </div>
-                    )}
-
-                    <div className="insp-divider" />
-                    <div className="insp-subhead">
-                      <span>✨ 相似共鸣推荐</span>
-                      <span>{mergedSimilar.length} 条</span>
-                    </div>
-                  </div>
-
-                  {mergedSimilar.length > 0 ? (
-                    mergedSimilar.map(item => (
-                      <div
-                        key={item.dream.id}
-                        style={{
-                          padding: '8px 0',
-                          borderBottom: '1px solid var(--border-subtle)',
-                          fontSize: 12
-                        }}
-                      >
-                        <div style={{ display: 'flex', justifyContent: 'space-between', gap: 6 }}>
-                          <b
-                            style={{ cursor: 'pointer', color: 'var(--accent-primary)' }}
-                            onClick={() => onOpenDream(item.dream.id)}
-                          >
-                            {getDreamDisplayTitle(item.dream).text}
-                          </b>
-                          <span style={{ color: 'var(--accent-teal)', whiteSpace: 'nowrap' }}>
-                            {item.matchKind === 'hybrid'
-                              ? '🧠✦ 混合 '
-                              : item.matchKind === 'semantic'
-                                ? '🧠 语义 '
-                                : ''}
-                            {item.score}%
-                          </span>
-                        </div>
-                        <div
-                          style={{
-                            color: 'var(--text-muted)',
-                            marginTop: 3,
-                            display: 'flex',
-                            justifyContent: 'space-between',
-                            alignItems: 'center'
-                          }}
-                        >
-                          <span>
-                            {item.sharedNames.length > 0
-                              ? `共同要素: ${item.sharedNames.join('、')}`
-                              : item.matchKind === 'semantic'
-                                ? '本地语义向量余弦共振'
-                                : '感官/主题接近'}
-                          </span>
-                          {item.dream.seriesId && !dream.seriesId && (
-                            <button
-                              className="btn btn-sm"
-                              style={{ padding: '2px 6px' }}
-                              onClick={() => onUpdateDream({ ...dream, seriesId: item.dream.seriesId })}
-                            >
-                              归入同系列
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                    ))
-                  ) : (
-                    <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-                      存在共同实体或本地语义向量索引时，这里会自动显现历史相似梦境。
-                    </span>
-                  )}
-                </div>
-              </>
+              <WorkbenchEntitiesTab
+                dream={dream}
+                allDreams={allDreams}
+                entities={entities}
+                series={series}
+                dreamRelations={dreamRelations}
+                hybridSimilar={hybridSimilar}
+                aiBusy={aiBusy}
+                manualEntType={manualEntType}
+                manualEntName={manualEntName}
+                newSeriesName={newSeriesName}
+                relTargetId={relTargetId}
+                relType={relType}
+                onChangeManualEntType={setManualEntType}
+                onChangeManualEntName={setManualEntName}
+                onChangeNewSeriesName={setNewSeriesName}
+                onChangeRelTargetId={setRelTargetId}
+                onChangeRelType={setRelType}
+                onUpdateDream={onUpdateDream}
+                onAddManualEntity={onAddManualEntity}
+                onUnlinkEntity={onUnlinkEntity}
+                onRunAiExtract={onRunAiExtract}
+                onAcceptAiCandidate={onAcceptAiCandidate}
+                onRejectAiCandidate={onRejectAiCandidate}
+                onCreateSeriesForDream={onCreateSeriesForDream}
+                onOpenEntityInAtlas={onOpenEntityInAtlas}
+                onOpenDream={onOpenDream}
+                onOpenStoryBible={onOpenStoryBible}
+                onAddDreamRelation={onAddDreamRelation}
+                onDeleteDreamRelation={onDeleteDreamRelation}
+              />
             )}
 
             {inspectorTab === 'ai' && (
-              <>
-                {aiMode === 'offline' ? (
-                  <div className="sec-card" style={{ textAlign: 'center', padding: '24px 14px' }}>
-                    <div style={{ fontSize: 26, marginBottom: 8 }}>🟢</div>
-                    <div style={{ fontWeight: 600, marginBottom: 6 }}>当前处于「本地离线模式」</div>
-                    <p style={{ fontSize: 12, color: 'var(--text-secondary)', margin: '0 0 12px' }}>
-                      AI 增强层已拔除，所有记录、分幕、双链与图谱均纯本地运行。如需追问式解梦，可随时开启云端或本地 Ollama 模型。
-                    </p>
-                    <button className="btn btn-primary btn-sm" onClick={onOpenSettings}>
-                      去开启 AI 插件
-                    </button>
-                  </div>
-                ) : (
-                  <>
-                    <div className="sec-card">
-                      <div className="sec-card-title">
-                        <span>🧠 追问视角</span>
-                        <button className="btn btn-sm btn-ghost" onClick={onOpenSettings}>
-                          切换供应商 ⚙
-                        </button>
-                      </div>
-                      <div className="segmented" style={{ width: '100%' }}>
-                        <button
-                          style={{ flex: 1 }}
-                          className={aiPerspective === 'psychology' ? 'active' : ''}
-                          onClick={() => setAiPerspective('psychology')}
-                        >
-                          潜意识追问
-                        </button>
-                        <button
-                          style={{ flex: 1 }}
-                          className={aiPerspective === 'continuity' ? 'active' : ''}
-                          onClick={() => setAiPerspective('continuity')}
-                        >
-                          连续剧分析
-                        </button>
-                        <button
-                          style={{ flex: 1 }}
-                          className={aiPerspective === 'folklore' ? 'active' : ''}
-                          onClick={() => setAiPerspective('folklore')}
-                        >
-                          意象参考
-                        </button>
-                      </div>
-                    </div>
-                    <div style={{ flex: 1 }}>
-                      {(dream.aiChat.length > 0
-                        ? dream.aiChat
-                        : [
-                            {
-                              role: 'ai' as const,
-                              text: `已载入「${titleObj.text}」。我是你的潜意识探索伴侣，不会生硬查词条算命。你可以先选一个视角，或告诉我哪个画面让你最在意？`,
-                              ts: ''
-                            }
-                          ]
-                      ).map((c, i) => (
-                        <div key={i} className={`chat-msg ${c.role}`}>
-                          <RichText text={c.text} />
-                        </div>
-                      ))}
-                    </div>
-                    <div style={{ display: 'flex', gap: 6 }}>
-                      <input
-                        type="text"
-                        className="input"
-                        placeholder="回答 AI 的追问，或继续聊细节..."
-                        style={{ flex: 1, minWidth: 0 }}
-                        value={chatInput}
-                        disabled={aiBusy}
-                        onChange={e => setChatInput(e.target.value)}
-                        onKeyDown={e => {
-                          if (e.key === 'Enter' && chatInput.trim() && !aiBusy) {
-                            onSendAiChat(dream.id, aiPerspective, chatInput.trim());
-                            setChatInput('');
-                          }
-                        }}
-                      />
-                      <button
-                        className="btn btn-primary btn-sm"
-                        disabled={aiBusy}
-                        onClick={() => {
-                          if (!chatInput.trim() || aiBusy) return;
-                          onSendAiChat(dream.id, aiPerspective, chatInput.trim());
-                          setChatInput('');
-                        }}
-                      >
-                        {aiBusy ? '思考中...' : '发送'}
-                      </button>
-                    </div>
-                  </>
-                )}
-              </>
+              <WorkbenchAiChatTab
+                dream={dream}
+                titleText={titleObj.text}
+                aiMode={aiMode}
+                aiBusy={aiBusy}
+                aiPerspective={aiPerspective}
+                chatInput={chatInput}
+                onChangePerspective={setAiPerspective}
+                onChangeChatInput={setChatInput}
+                onSendAiChat={onSendAiChat}
+                onOpenSettings={onOpenSettings}
+              />
             )}
 
             {inspectorTab === 'derive' && (
-              <>
-                {!storySession || storySession.dreamId !== dream.id ? (
-                  <div className="sec-card">
-                    <div className="sec-card-title">
-                      <span>🎭 「如果当时没醒来」交互式剧场</span>
-                    </div>
-                    <p style={{ fontSize: 12, color: 'var(--text-secondary)', margin: '0 0 10px' }}>
-                      基于当前梦境（清醒度 {dream.lucidityScore}/5）与连续剧集世界观，{aiMode !== 'offline' ? '调用已启用大模型实时推演你的自由意志分支。' : '使用本地剧情模板离线推演分支。'}
-                    </p>
-                    <button
-                      className="btn btn-primary btn-sm"
-                      style={{ width: '100%' }}
-                      disabled={storyBusy}
-                      onClick={() => void startTheatre()}
-                    >
-                      {storyBusy ? '✦ AI 构思下一幕中…' : '▶ 开启本梦交互分支推演'}
-                    </button>
-                  </div>
-                ) : (
-                  <div className="sec-card">
-                    <div className="sec-card-title">
-                      <span>🎭 推演进行中</span>
-                      <button
-                        className="btn btn-ghost btn-sm"
-                        disabled={storyBusy}
-                        onClick={() => void startTheatre()}
-                      >
-                        ↺ 重来
-                      </button>
-                    </div>
-                    {storySession.beats.map((b, i) => (
-                      <div key={i} className="story-beat">
-                        <RichText text={b} />
-                      </div>
-                    ))}
-                    {storyBusy && (
-                      <div className="story-beat muted">✦ AI 编剧正在续写下一幕与自由意志分支…</div>
-                    )}
-                    {!storyBusy && activeChoices.length > 0 ? (
-                      <>
-                        <div style={{ fontSize: 11.5, color: 'var(--text-muted)', margin: '8px 0 6px' }}>
-                          选择你的下一步自由意志行动：
-                        </div>
-                        {activeChoices.map((ch, idx) => (
-                          <button
-                            key={idx}
-                            className="choice-btn"
-                            onClick={() => void advanceChoice(idx)}
-                          >
-                            ▸ {ch.label}
-                          </button>
-                        ))}
-                        <div style={{ display: 'flex', gap: 5, marginTop: 6 }}>
-                          <input
-                            type="text"
-                            className="input"
-                            placeholder="或者自己输入行动..."
-                            style={{ flex: 1, padding: '5px 8px', fontSize: 12 }}
-                            value={customStoryAction}
-                            onChange={e => setCustomStoryAction(e.target.value)}
-                          />
-                          <button className="btn btn-sm" onClick={() => void advanceCustomStory()}>
-                            执行
-                          </button>
-                        </div>
-                      </>
-                    ) : !storyBusy ? (
-                      <>
-                        <div style={{ fontSize: 12, color: 'var(--accent-teal)', margin: '8px 0' }}>
-                          ✨ 本段推演已到达收束点，可以沉淀为小说章节！
-                        </div>
-                        <button className="btn btn-teal btn-sm" style={{ width: '100%' }} onClick={saveNovelChapter}>
-                          📖 沉淀为小说章节
-                        </button>
-                      </>
-                    ) : null}
-                  </div>
-                )}
-
-                {dream.novelChapters.length > 0 && (
-                  <div className="sec-card">
-                    <div className="sec-card-title">
-                      <span>📚 已沉淀的小说章节 ({dream.novelChapters.length})</span>
-                    </div>
-                    {dream.novelChapters.map((ch, idx) => (
-                      <div
-                        key={ch.id}
-                        style={{
-                          padding: 8,
-                          background: 'var(--bg-input)',
-                          borderRadius: 6,
-                          marginBottom: 6,
-                          fontSize: 12
-                        }}
-                      >
-                        <div style={{ fontWeight: 600, marginBottom: 4 }}>
-                          第 {idx + 1} 章 · {ch.title}
-                        </div>
-                        <div style={{ color: 'var(--text-secondary)', whiteSpace: 'pre-wrap' }}>
-                          {ch.body}
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-
-                <DreamVisualStudio
-                  dreamId={dream.id}
-                  coverMedia={coverMedia}
-                  coverDataUrl={coverMedia ? mediaUrls[coverMedia.id] : undefined}
-                  coverPromptDraft={coverPromptDraft}
-                  imageModelDraft={imageModelDraft}
-                  mediaBusy={mediaBusy}
-                  onChangePrompt={setCoverPromptDraft}
-                  onChangeModel={setImageModelDraft}
-                  onGenerateCover={() => void handleGenerateMedia('cover', coverPromptDraft)}
-                  onDeleteMedia={id => void handleDeleteMedia(id)}
-                  onOpenPoster={onOpenPoster}
-                  storyboardBusy={storyboardBusy}
-                  onOpenStoryboard={() => void handleOpenStoryboard()}
-                />
-              </>
+              <WorkbenchDerivativeTab
+                dream={dream}
+                aiMode={aiMode}
+                storySession={storySession}
+                storyBusy={storyBusy}
+                activeChoices={activeChoices}
+                customStoryAction={customStoryAction}
+                onChangeCustomStoryAction={setCustomStoryAction}
+                onStartTheatre={() => void startTheatre()}
+                onAdvanceChoice={idx => void advanceChoice(idx)}
+                onAdvanceCustomStory={() => void advanceCustomStory()}
+                onSaveNovelChapter={saveNovelChapter}
+                coverMedia={coverMedia}
+                coverDataUrl={coverMedia ? mediaUrls[coverMedia.id] : undefined}
+                coverPromptDraft={coverPromptDraft}
+                imageModelDraft={imageModelDraft}
+                mediaBusy={mediaBusy}
+                storyboardBusy={storyboardBusy}
+                onChangePrompt={setCoverPromptDraft}
+                onChangeModel={setImageModelDraft}
+                onGenerateCover={() => void handleGenerateMedia('cover', coverPromptDraft)}
+                onDeleteMedia={id => void handleDeleteMedia(id)}
+                onOpenPoster={onOpenPoster}
+                onOpenStoryboard={() => void handleOpenStoryboard()}
+              />
             )}
           </div>
         </aside>
