@@ -76,7 +76,7 @@ jobs:
             prerelease="true"
           fi
 
-          if [[ "${EVENT_NAME}" == "push" && "${GITHUB_REF}" == "refs/heads/release" ]]; then
+          if [[ ( "${EVENT_NAME}" == "push" || ( "${EVENT_NAME}" == "workflow_dispatch" && -z "${INPUT_TAG}" ) ) && "${GITHUB_REF}" == "refs/heads/release" ]]; then
             if git show-ref --verify --quiet "refs/tags/${tag}"; then
               echo "::notice::Tag ${tag} already exists; skipping stable release build (bump package.json version to cut a new release, still mirroring main)."
               echo "should_release=false" >> "$GITHUB_OUTPUT"

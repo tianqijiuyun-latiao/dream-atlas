@@ -1,0 +1,375 @@
+name: Auto Merge Owner PR
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, ready_for_review, unlabeled]
+    branches:
+      - dev
+      - release
+
+concurrency:
+  group: auto-merge-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+  pull-requests: write
+  actions: write
+
+jobs:
+  auto_merge:
+    name: Verify & Auto-Merge Owner PR
+    if: >-
+      github.event.pull_request.user.login == 'tianqijiuyun-latiao' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Verify guardrails, wait for CI, merge and dispatch downstream
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const OWNER_LOGIN = 'tianqijiuyun-latiao';
+            const PROTECTED_BRANCHES = new Set(['dev', 'release', 'main']);
+            const COMMENT_MARKER = '<!-- auto-merge-owner-pr -->';
+            const POLL_MS = 15000;
+            const MAX_POLLS = 90;
+            const MAX_DISCOVERY_POLLS = 6;
+
+            const { owner, repo } = context.repo;
+            const pull_number = context.payload.pull_request.number;
+
+            const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+            async function upsertComment(body) {
+              const markedBody = `${COMMENT_MARKER}\n${body}`;
+              const comments = await github.paginate(github.rest.issues.listComments, {
+                owner,
+                repo,
+                issue_number: pull_number,
+                per_page: 100
+              });
+              const existing = comments.find((c) => (c.body || '').includes(COMMENT_MARKER));
+              if (existing) {
+                await github.rest.issues.updateComment({
+                  owner,
+                  repo,
+                  comment_id: existing.id,
+                  body: markedBody
+                });
+              } else {
+                await github.rest.issues.createComment({
+                  owner,
+                  repo,
+                  issue_number: pull_number,
+                  body: markedBody
+                });
+              }
+            }
+
+            async function readTextAtRef(filePath, ref) {
+              const { data } = await github.rest.repos.getContent({
+                owner,
+                repo,
+                path: filePath,
+                ref
+              });
+              return Buffer.from(data.content, 'base64').toString('utf8');
+            }
+
+            const { data: pr } = await github.rest.pulls.get({
+              owner,
+              repo,
+              pull_number
+            });
+
+            if (
+              pr.state !== 'open' ||
+              pr.draft ||
+              !pr.user ||
+              pr.user.login !== OWNER_LOGIN ||
+              !pr.head.repo ||
+              pr.head.repo.full_name !== `${owner}/${repo}` ||
+              (pr.base.ref !== 'dev' && pr.base.ref !== 'release')
+            ) {
+              core.info('PR does not match owner auto-merge criteria; skipping.');
+              return;
+            }
+
+            const headSha = pr.head.sha;
+            const labelNames = new Set(
+              (pr.labels || []).map((l) => String(l.name || '').toLowerCase())
+            );
+
+            if (labelNames.has('no-auto-merge')) {
+              core.info('PR carries `no-auto-merge` label; skipping auto-merge.');
+              return;
+            }
+
+            let mergeMethod = 'merge';
+            if (pr.base.ref !== 'release') {
+              if (labelNames.has('squash')) {
+                mergeMethod = 'squash';
+              } else if (labelNames.has('rebase')) {
+                mergeMethod = 'rebase';
+              }
+            }
+
+            const files = await github.paginate(github.rest.pulls.listFiles, {
+              owner,
+              repo,
+              pull_number,
+              per_page: 100
+            });
+
+            const workflowFiles = files.filter((f) => f.filename.startsWith('.github/workflows/'));
+            if (workflowFiles.length > 0) {
+              await upsertComment(
+                [
+                  '### ⏸️ 自动合并已跳过（包含工作流文件改动）',
+                  '',
+                  'GitHub 安全策略禁止默认 `GITHUB_TOKEN` 自动合并包含 `.github/workflows/*` 改动的 PR：',
+                  ...workflowFiles.map((f) => `- \`${f.filename}\``),
+                  '',
+                  '请由本地具 `workflow` 权限的凭据或仓库所有者手动确认合并。'
+                ].join('\n')
+              );
+              core.info('PR modifies workflow files; skipping automatic merge cleanly.');
+              return;
+            }
+
+            const forbiddenFiles = [];
+            for (const f of files) {
+              if (f.status === 'removed') continue;
+              const name = f.filename;
+              const isDocs = /^docs\//i.test(name);
+              const isPrototype = /^prototype\//i.test(name);
+              const isDisallowedRootMd = /^[^/]+\.md$/i.test(name) && name !== 'README.md';
+              const isDbFile = /\.db(-wal|-shm)?$/i.test(name);
+              if (isDocs || isPrototype || isDisallowedRootMd || isDbFile) {
+                forbiddenFiles.push(name);
+              }
+            }
+
+            if (forbiddenFiles.length > 0) {
+              await upsertComment(
+                [
+                  '### 🚫 自动合并已拦截：违反文档与数据隔离红线',
+                  '',
+                  '以下文件禁止入库：',
+                  ...forbiddenFiles.map((name) => `- \`${name}\``),
+                  '',
+                  '请清理上述文件（根目录仅允许 `README.md`，禁止提交 `docs/`、`prototype/`、`*.db*`）后重新推送。'
+                ].join('\n')
+              );
+              core.setFailed(`Forbidden files present in PR: ${forbiddenFiles.join(', ')}`);
+              return;
+            }
+
+            if (pr.base.ref === 'release') {
+              const pkgRaw = await readTextAtRef('package.json', headSha);
+              const tauriRaw = await readTextAtRef('src-tauri/tauri.conf.json', headSha);
+              const cargoRaw = await readTextAtRef('src-tauri/Cargo.toml', headSha);
+
+              const pkgVer = String(JSON.parse(pkgRaw).version || '').trim();
+              const tauriVer = String(JSON.parse(tauriRaw).version || '').trim();
+              const cargoMatch = cargoRaw.match(/^version\s*=\s*"([^"]+)"/m);
+              const cargoVer = cargoMatch ? cargoMatch[1].trim() : '';
+
+              if (!pkgVer || pkgVer !== tauriVer || pkgVer !== cargoVer) {
+                await upsertComment(
+                  [
+                    '### 🚫 自动合并已拦截：发布分支三处版本号不一致',
+                    '',
+                    '合入 `release` 分支前必须同步以下三处版本号：',
+                    `- \`package.json\`: \`${pkgVer || '(缺失)'}\``,
+                    `- \`src-tauri/tauri.conf.json\`: \`${tauriVer || '(缺失)'}\``,
+                    `- \`src-tauri/Cargo.toml\`: \`${cargoVer || '(缺失)'}\``
+                  ].join('\n')
+                );
+                core.setFailed(
+                  `Version mismatch for release PR: package.json=${pkgVer}, tauri.conf.json=${tauriVer}, Cargo.toml=${cargoVer}`
+                );
+                return;
+              }
+            }
+
+            const isCiIgnored = (filename) =>
+              filename === 'README.md' ||
+              filename.startsWith('docs/') ||
+              filename.endsWith('.md');
+            const needsCi = files.some((f) => !isCiIgnored(f.filename));
+
+            let ciRunUrl = '';
+            if (needsCi) {
+              let completedRun = null;
+              for (let attempt = 1; attempt <= MAX_POLLS; attempt += 1) {
+                const { data: runList } = await github.rest.actions.listWorkflowRuns({
+                  owner,
+                  repo,
+                  workflow_id: 'ci.yml',
+                  head_sha: headSha,
+                  event: 'pull_request',
+                  per_page: 5
+                });
+                const runs = runList.workflow_runs || [];
+                if (runs.length === 0) {
+                  if (attempt >= MAX_DISCOVERY_POLLS) {
+                    await upsertComment(
+                      [
+                        '### 🚫 自动合并失败：未检测到 CI 运行记录',
+                        '',
+                        `等待 \`ci.yml\`（commit \`${headSha.slice(0, 7)}\`）超时，已中止自动合并。`
+                      ].join('\n')
+                    );
+                    core.setFailed(`Timed out waiting for ci.yml workflow run for ${headSha}`);
+                    return;
+                  }
+                  core.info(`Waiting for ci.yml run to appear (${attempt}/${MAX_DISCOVERY_POLLS})...`);
+                  await sleep(POLL_MS);
+                  continue;
+                }
+
+                const run = runs[0];
+                core.info(
+                  `CI run #${run.id}: status=${run.status}, conclusion=${run.conclusion || 'pending'}`
+                );
+                if (run.status === 'completed') {
+                  if (run.conclusion === 'success') {
+                    completedRun = run;
+                    ciRunUrl = run.html_url;
+                    break;
+                  }
+                  await upsertComment(
+                    [
+                      '### 🚫 自动合并已中止：CI 检查未通过',
+                      '',
+                      `- 结果：\`${run.conclusion}\``,
+                      `- 运行详情：${run.html_url}`
+                    ].join('\n')
+                  );
+                  core.setFailed(`CI failed with conclusion: ${run.conclusion}`);
+                  return;
+                }
+
+                if (attempt >= MAX_POLLS) {
+                  await upsertComment(
+                    [
+                      '### 🚫 自动合并超时：CI 检查尚未完成',
+                      '',
+                      `- 运行详情：${run.html_url}`
+                    ].join('\n')
+                  );
+                  core.setFailed('Timed out waiting for ci.yml completion.');
+                  return;
+                }
+                await sleep(POLL_MS);
+              }
+              if (!completedRun) {
+                return;
+              }
+            } else {
+              core.info('All changed files are CI-ignored markdown paths; skipping CI wait.');
+            }
+
+            const { data: latestPr } = await github.rest.pulls.get({
+              owner,
+              repo,
+              pull_number
+            });
+
+            const latestLabels = new Set(
+              (latestPr.labels || []).map((l) => String(l.name || '').toLowerCase())
+            );
+            if (
+              latestPr.state !== 'open' ||
+              latestPr.draft ||
+              latestPr.head.sha !== headSha ||
+              latestLabels.has('no-auto-merge')
+            ) {
+              core.info('PR state, head SHA, or labels changed before merge; yielding.');
+              return;
+            }
+
+            if (latestPr.mergeable === false) {
+              await upsertComment(
+                [
+                  '### 🚫 自动合并已拦截：存在合并冲突',
+                  '',
+                  `\`${latestPr.head.ref}\` 合入 \`${latestPr.base.ref}\` 存在代码冲突，请解决冲突后重试。`
+                ].join('\n')
+              );
+              core.setFailed('PR has merge conflicts.');
+              return;
+            }
+
+            let merged = false;
+            let lastMergeError = null;
+            for (let attempt = 1; attempt <= 3; attempt += 1) {
+              try {
+                await github.rest.pulls.merge({
+                  owner,
+                  repo,
+                  pull_number,
+                  sha: headSha,
+                  merge_method: mergeMethod
+                });
+                merged = true;
+                break;
+              } catch (err) {
+                lastMergeError = err;
+                if ((err.status === 405 || err.status === 409) && attempt < 3) {
+                  core.info(`Merge attempt ${attempt} hit HTTP ${err.status}; retrying in 5s...`);
+                  await sleep(5000);
+                  continue;
+                }
+                throw err;
+              }
+            }
+
+            if (!merged && lastMergeError) {
+              throw lastMergeError;
+            }
+
+            let branchStatus = `保留受保护分支 \`${pr.head.ref}\``;
+            if (!PROTECTED_BRANCHES.has(pr.head.ref)) {
+              try {
+                await github.rest.git.deleteRef({
+                  owner,
+                  repo,
+                  ref: `heads/${pr.head.ref}`
+                });
+                branchStatus = `已清理临时分支 \`${pr.head.ref}\``;
+              } catch (err) {
+                if (err.status === 404 || err.status === 422) {
+                  branchStatus = `源分支 \`${pr.head.ref}\` 已被移除或不可删除（HTTP ${err.status}）`;
+                } else {
+                  core.warning(`Failed to delete branch ${pr.head.ref}: ${err.message}`);
+                  branchStatus = `临时分支 \`${pr.head.ref}\` 删除失败（${err.message}）`;
+                }
+              }
+            }
+
+            let dispatchStatus = '纯文档改动，已跳过下游构建派发（匹配 paths-ignore）';
+            if (needsCi) {
+              const targetWorkflow = pr.base.ref === 'release' ? 'release.yml' : 'dev-build.yml';
+              await github.rest.actions.createWorkflowDispatch({
+                owner,
+                repo,
+                workflow_id: targetWorkflow,
+                ref: pr.base.ref
+              });
+              dispatchStatus = `已主动派发 \`${targetWorkflow}\`（\`${pr.base.ref}\`）`;
+            }
+
+            await upsertComment(
+              [
+                '### ✅ 已自动审核并完成合并',
+                '',
+                `- **合并方式**：\`${mergeMethod}\`（\`${pr.head.ref}\` → \`${pr.base.ref}\`）`,
+                ...(needsCi && ciRunUrl ? [`- **CI 校验**：已通过（${ciRunUrl}）`] : ['- **CI 校验**：纯文档变更，免跑 CI']),
+                `- **源分支处理**：${branchStatus}`,
+                `- **下游流水线**：${dispatchStatus}`
+              ].join('\n')
+            );
