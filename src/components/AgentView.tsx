@@ -501,147 +501,7 @@ export const AgentView: React.FC<AgentViewProps> = ({ onOpenDream, onOpenSetting
                 + 新建/导入
               </button>
             </div>
-
-            <div className="agent-ctx-picker" ref={ctxPickerRef}>
-              <button
-                type="button"
-                className={`agent-ctx-trigger ${linkedDreamIds.length > 0 ? 'focused' : ''}`}
-                aria-expanded={ctxPickerOpen}
-                aria-label="选择重点聚焦梦境上下文（支持多选）"
-                onClick={() => setCtxPickerOpen(o => !o)}
-              >
-                <span className="agent-ctx-trigger-text">
-                  {linkedDreamIds.length === 0
-                    ? '🌌 全库智能检索'
-                    : linkedDreamIds.length === 1
-                      ? `📌 聚焦：《${
-                          dreamMap.get(linkedDreamIds[0])
-                            ? getDreamDisplayTitle(dreamMap.get(linkedDreamIds[0])!).text
-                            : '已选梦境'
-                        }》`
-                      : `📌 已聚焦 ${linkedDreamIds.length} 场梦境`}
-                </span>
-                {linkedDreamIds.length === 0 && (
-                  <span className="agent-ctx-badge">{nonEmptyDreamCount} 场</span>
-                )}
-                <span className="agent-ctx-caret">{ctxPickerOpen ? '▴' : '▾'}</span>
-              </button>
-
-              {ctxPickerOpen && (
-                <div className="agent-ctx-popover" role="dialog" aria-label="选择引用梦境上下文">
-                  <div className="agent-ctx-search-wrap">
-                    <input
-                      type="text"
-                      className="input agent-ctx-search"
-                      placeholder="搜索梦境标题、日期或正文…"
-                      value={ctxSearch}
-                      onChange={e => setCtxSearch(e.target.value)}
-                      autoFocus
-                    />
-                  </div>
-                  <div className="agent-ctx-quick">
-                    <button
-                      type="button"
-                      className={`chip ${linkedDreamIds.length === 0 ? 'active' : ''}`}
-                      onClick={() => setLinkedDreamIds([])}
-                    >
-                      🌌 切回全库智能检索
-                    </button>
-                    <button
-                      type="button"
-                      className="chip"
-                      onClick={() => {
-                        const recentIds = vault.dreams
-                          .filter(d => d.rawContent.trim().length > 0)
-                          .slice(0, 3)
-                          .map(d => d.id);
-                        setLinkedDreamIds(recentIds);
-                      }}
-                    >
-                      ✨ 选最近 3 场有正文
-                    </button>
-                  </div>
-                  <div className="agent-ctx-list">
-                    {filteredDreams.length === 0 ? (
-                      <div className="muted" style={{ fontSize: 12, padding: '14px 8px', textAlign: 'center' }}>
-                        没有匹配的梦境
-                      </div>
-                    ) : (
-                      filteredDreams.map(d => {
-                        const checked = linkedDreamIds.includes(d.id);
-                        const emptyBody = d.rawContent.trim().length === 0;
-                        const titleText = getDreamDisplayTitle(d).text;
-                        return (
-                          <button
-                            key={d.id}
-                            type="button"
-                            className={`agent-ctx-item ${checked ? 'selected' : ''} ${
-                              emptyBody ? 'empty-body' : ''
-                            }`}
-                            onClick={() => toggleFocusedDream(d.id)}
-                          >
-                            <span className="agent-ctx-check" aria-hidden="true">
-                              {checked ? '✓' : ''}
-                            </span>
-                            <span className="agent-ctx-item-main">
-                              <span className="agent-ctx-item-title">{titleText}</span>
-                              <span className="agent-ctx-item-meta">
-                                {d.dreamDate || d.fuzzyEra || '旧梦'} · 清醒 {d.lucidityScore}/5
-                                {emptyBody ? ' · (无正文)' : ''}
-                              </span>
-                            </span>
-                          </button>
-                        );
-                      })
-                    )}
-                  </div>
-                  <div className="agent-ctx-footer">
-                    <span className="muted" style={{ fontSize: 11.5 }}>
-                      已选 {linkedDreamIds.length} 场 · 支持多梦对比
-                    </span>
-                    <button
-                      type="button"
-                      className="btn btn-primary btn-sm"
-                      onClick={() => setCtxPickerOpen(false)}
-                    >
-                      完成
-                    </button>
-                  </div>
-                </div>
-              )}
-            </div>
           </div>
-
-          {linkedDreamIds.length > 0 && (
-            <div className="agent-ctx-chips">
-              <span className="muted" style={{ fontSize: 11.5, flexShrink: 0 }}>
-                📌 当前聚焦上下文：
-              </span>
-              {linkedDreamIds.map(id => {
-                const d = dreamMap.get(id);
-                if (!d) return null;
-                return (
-                  <button
-                    key={id}
-                    type="button"
-                    className="agent-ctx-chip"
-                    title="点击移除该引用梦境"
-                    onClick={() => toggleFocusedDream(id)}
-                  >
-                    <span>《{getDreamDisplayTitle(d).text}》</span>
-                    <span className="agent-ctx-chip-x">✕</span>
-                  </button>
-                );
-              })}
-              <button
-                type="button"
-                className="agent-ctx-clear"
-                onClick={() => setLinkedDreamIds([])}
-              >
-                清空
-              </button>
-            </div>
-          )}
 
           {/* 离线模式或安全过滤提示横幅 */}
           {(vault.aiMode === 'offline' || errorBanner) && (
@@ -704,6 +564,7 @@ export const AgentView: React.FC<AgentViewProps> = ({ onOpenDream, onOpenSetting
                 }
               }}
             >
+              <div className="agent-messages-inner">
               {agentMessages.length === 0 && !(agentBusy && (!agentStreamingSessionId || agentStreamingSessionId === activeSessionId)) ? (
                 <div className="agent-empty-state">
                   <div className="agent-empty-icon">{currentSkill.icon}</div>
@@ -914,6 +775,7 @@ export const AgentView: React.FC<AgentViewProps> = ({ onOpenDream, onOpenSetting
             )}
             <div ref={messagesEndRef} />
             </div>
+            </div>
             {showJumpLatest && (
               <button
                 type="button"
@@ -925,9 +787,37 @@ export const AgentView: React.FC<AgentViewProps> = ({ onOpenDream, onOpenSetting
             )}
           </div>
 
-          {/* 底部输入框 */}
+          {/* 底部一体化输入舱 */}
           <div className="agent-composer">
             <div className="agent-composer-box">
+              {linkedDreamIds.length > 0 && (
+                <div className="agent-composer-ctx">
+                  <span className="agent-composer-ctx-label">📌 聚焦上下文</span>
+                  {linkedDreamIds.map(id => {
+                    const d = dreamMap.get(id);
+                    if (!d) return null;
+                    return (
+                      <button
+                        key={id}
+                        type="button"
+                        className="agent-ctx-chip"
+                        title="点击移除该引用梦境"
+                        onClick={() => toggleFocusedDream(id)}
+                      >
+                        <span>《{getDreamDisplayTitle(d).text}》</span>
+                        <span className="agent-ctx-chip-x">✕</span>
+                      </button>
+                    );
+                  })}
+                  <button
+                    type="button"
+                    className="agent-ctx-clear"
+                    onClick={() => setLinkedDreamIds([])}
+                  >
+                    清空
+                  </button>
+                </div>
+              )}
               <textarea
                 ref={textareaRef}
                 className="agent-composer-input"
@@ -944,6 +834,108 @@ export const AgentView: React.FC<AgentViewProps> = ({ onOpenDream, onOpenSetting
               />
               <div className="agent-composer-footer">
                 <div className="agent-composer-meta">
+                  <div className="agent-ctx-picker" ref={ctxPickerRef}>
+                    <button
+                      type="button"
+                      className={`agent-ctx-trigger ${linkedDreamIds.length > 0 ? 'focused' : ''}`}
+                      aria-expanded={ctxPickerOpen}
+                      aria-label="选择重点聚焦梦境上下文（支持多选）"
+                      onClick={() => setCtxPickerOpen(o => !o)}
+                    >
+                      <span className="agent-ctx-trigger-text">
+                        {linkedDreamIds.length === 0
+                          ? '🌌 全库检索'
+                          : `📌 已聚焦 ${linkedDreamIds.length} 场`}
+                      </span>
+                      {linkedDreamIds.length === 0 && (
+                        <span className="agent-ctx-badge">{nonEmptyDreamCount} 场</span>
+                      )}
+                      <span className="agent-ctx-caret">{ctxPickerOpen ? '▴' : '▾'}</span>
+                    </button>
+
+                    {ctxPickerOpen && (
+                      <div className="agent-ctx-popover" role="dialog" aria-label="选择引用梦境上下文">
+                        <div className="agent-ctx-search-wrap">
+                          <input
+                            type="text"
+                            className="input agent-ctx-search"
+                            placeholder="搜索梦境标题、日期或正文…"
+                            value={ctxSearch}
+                            onChange={e => setCtxSearch(e.target.value)}
+                            autoFocus
+                          />
+                        </div>
+                        <div className="agent-ctx-quick">
+                          <button
+                            type="button"
+                            className={`chip ${linkedDreamIds.length === 0 ? 'active' : ''}`}
+                            onClick={() => setLinkedDreamIds([])}
+                          >
+                            🌌 切回全库智能检索
+                          </button>
+                          <button
+                            type="button"
+                            className="chip"
+                            onClick={() => {
+                              const recentIds = vault.dreams
+                                .filter(d => d.rawContent.trim().length > 0)
+                                .slice(0, 3)
+                                .map(d => d.id);
+                              setLinkedDreamIds(recentIds);
+                            }}
+                          >
+                            ✨ 选最近 3 场有正文
+                          </button>
+                        </div>
+                        <div className="agent-ctx-list">
+                          {filteredDreams.length === 0 ? (
+                            <div className="muted" style={{ fontSize: 12, padding: '14px 8px', textAlign: 'center' }}>
+                              没有匹配的梦境
+                            </div>
+                          ) : (
+                            filteredDreams.map(d => {
+                              const checked = linkedDreamIds.includes(d.id);
+                              const emptyBody = d.rawContent.trim().length === 0;
+                              const titleText = getDreamDisplayTitle(d).text;
+                              return (
+                                <button
+                                  key={d.id}
+                                  type="button"
+                                  className={`agent-ctx-item ${checked ? 'selected' : ''} ${
+                                    emptyBody ? 'empty-body' : ''
+                                  }`}
+                                  onClick={() => toggleFocusedDream(d.id)}
+                                >
+                                  <span className="agent-ctx-check" aria-hidden="true">
+                                    {checked ? '✓' : ''}
+                                  </span>
+                                  <span className="agent-ctx-item-main">
+                                    <span className="agent-ctx-item-title">{titleText}</span>
+                                    <span className="agent-ctx-item-meta">
+                                      {d.dreamDate || d.fuzzyEra || '旧梦'} · 清醒 {d.lucidityScore}/5
+                                      {emptyBody ? ' · (无正文)' : ''}
+                                    </span>
+                                  </span>
+                                </button>
+                              );
+                            })
+                          )}
+                        </div>
+                        <div className="agent-ctx-footer">
+                          <span className="muted" style={{ fontSize: 11.5 }}>
+                            已选 {linkedDreamIds.length} 场 · 支持多梦对比
+                          </span>
+                          <button
+                            type="button"
+                            className="btn btn-primary btn-sm"
+                            onClick={() => setCtxPickerOpen(false)}
+                          >
+                            完成
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
                   <button
                     type="button"
                     className="agent-composer-pill"
@@ -956,9 +948,9 @@ export const AgentView: React.FC<AgentViewProps> = ({ onOpenDream, onOpenSetting
                   {activeProvider && vault.aiMode !== 'offline' && (
                     <span className="agent-composer-model">{activeProvider.model}</span>
                   )}
-                  <span className="agent-composer-hint">Enter 发送 · Shift+Enter 换行</span>
                 </div>
-                <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                <div className="agent-composer-actions">
+                  <span className="agent-composer-hint">Enter 发送 · Shift+Enter 换行</span>
                   {agentBusy && agentStreamId && (
                     <button
                       type="button"

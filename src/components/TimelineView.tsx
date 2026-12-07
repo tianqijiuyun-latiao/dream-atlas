@@ -72,8 +72,17 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
     if (!pendingDeleteId) return;
     const timer = window.setTimeout(() => {
       setPendingDeleteId(cur => (cur === pendingDeleteId ? null : cur));
-    }, 3500);
-    return () => window.clearTimeout(timer);
+    }, 5000);
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setPendingDeleteId(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener('keydown', onKeyDown);
+    };
   }, [pendingDeleteId]);
 
   const draftCount = useMemo(() => dreams.filter(d => d.status === 'draft').length, [dreams]);
@@ -127,28 +136,20 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
     setOnlyDrafts(false);
   };
 
-  const renderDeleteControl = (dreamId: string, onBanner = false) => {
-    const confirming = pendingDeleteId === dreamId;
-    return (
-      <button
-        type="button"
-        className={`dream-card-del-btn ${confirming ? 'confirming' : ''} ${onBanner ? 'on-banner' : ''}`}
-        title={confirming ? '再次点击确认彻底删除' : '删除这条梦境'}
-        aria-label={confirming ? '确认删除梦境' : '删除梦境'}
-        onClick={e => {
-          e.stopPropagation();
-          if (confirming) {
-            setPendingDeleteId(null);
-            onDeleteDream(dreamId);
-          } else {
-            setPendingDeleteId(dreamId);
-          }
-        }}
-      >
-        {confirming ? '确认删除?' : '🗑'}
-      </button>
-    );
-  };
+  const renderDeleteIconButton = (dreamId: string, onBanner = false) => (
+    <button
+      type="button"
+      className={`dream-card-del-btn ${onBanner ? 'on-banner' : ''}`}
+      title="删除这条梦境"
+      aria-label="删除梦境"
+      onClick={e => {
+        e.stopPropagation();
+        setPendingDeleteId(dreamId);
+      }}
+    >
+      🗑
+    </button>
+  );
 
   const renderGalleryCard = (d: DreamRecordDto) => {
     const aura = getDreamAura(d);
@@ -156,11 +157,12 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
     const titleObj = getDreamDisplayTitle(d);
     const ser = d.seriesId ? seriesMap.get(d.seriesId) : undefined;
     const sKeys = getActiveSensoryKeys(d.sensoryIntensities);
+    const isDeleting = pendingDeleteId === d.id;
 
     return (
       <div
         key={d.id}
-        className={`gallery-card ${d.status === 'draft' ? 'is-draft' : ''}`}
+        className={`gallery-card ${d.status === 'draft' ? 'is-draft' : ''} ${isDeleting ? 'is-deleting' : ''}`}
         onClick={() => onOpenDream(d.id)}
       >
         <div className="aura-banner" style={{ background: aura.gradient }}>
@@ -173,7 +175,7 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
           <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 4 }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
               <span className="aura-badge">清醒 {d.lucidityScore}/5</span>
-              {renderDeleteControl(d.id, true)}
+              {renderDeleteIconButton(d.id, true)}
             </div>
             {d.status === 'draft' && (
               <span className="aura-badge" style={{ background: 'rgba(245,185,113,0.32)', borderColor: '#f5b971' }}>
@@ -181,6 +183,37 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
               </span>
             )}
           </div>
+          {isDeleting && (
+            <div
+              className="gallery-delete-overlay"
+              onClick={e => e.stopPropagation()}
+            >
+              <span className="gallery-delete-prompt">🗑 删除这条梦境？</span>
+              <div className="gallery-delete-actions">
+                <button
+                  type="button"
+                  className="dream-del-cancel-btn"
+                  onClick={e => {
+                    e.stopPropagation();
+                    setPendingDeleteId(null);
+                  }}
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  className="dream-del-confirm-btn"
+                  onClick={e => {
+                    e.stopPropagation();
+                    setPendingDeleteId(null);
+                    onDeleteDream(d.id);
+                  }}
+                >
+                  确认删除
+                </button>
+              </div>
+            </div>
+          )}
         </div>
         <div className="gallery-body">
           <h3 className={`card-title ${titleObj.untitled ? 'untitled' : ''}`}>{titleObj.text}</h3>
@@ -241,11 +274,12 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
     const titleObj = getDreamDisplayTitle(d);
     const ser = d.seriesId ? seriesMap.get(d.seriesId) : undefined;
     const sKeys = getActiveSensoryKeys(d.sensoryIntensities);
+    const isDeleting = pendingDeleteId === d.id;
 
     return (
       <div
         key={d.id}
-        className={`dream-card ${d.status === 'draft' ? 'is-draft' : ''}`}
+        className={`dream-card ${d.status === 'draft' ? 'is-draft' : ''} ${isDeleting ? 'is-deleting' : ''}`}
         onClick={() => onOpenDream(d.id)}
       >
         <div className="card-top">
@@ -273,7 +307,36 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
               ))}
               <span style={{ marginLeft: 3 }}>{d.lucidityScore}/5</span>
             </span>
-            {renderDeleteControl(d.id, false)}
+            {isDeleting ? (
+              <div
+                className="dream-del-confirm-group"
+                onClick={e => e.stopPropagation()}
+              >
+                <button
+                  type="button"
+                  className="dream-del-cancel-btn inline"
+                  onClick={e => {
+                    e.stopPropagation();
+                    setPendingDeleteId(null);
+                  }}
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  className="dream-del-confirm-btn"
+                  onClick={e => {
+                    e.stopPropagation();
+                    setPendingDeleteId(null);
+                    onDeleteDream(d.id);
+                  }}
+                >
+                  确认删除
+                </button>
+              </div>
+            ) : (
+              renderDeleteIconButton(d.id, false)
+            )}
           </div>
         </div>
         <h3 className={`card-title ${titleObj.untitled ? 'untitled' : ''}`} style={{ margin: '6px 0' }}>
