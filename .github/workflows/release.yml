@@ -1,0 +1,434 @@
+name: Release
+
+on:
+  push:
+    branches:
+      - release
+    tags:
+      - 'v*'
+    paths-ignore:
+      - 'README.md'
+      - 'docs/**'
+      - '**/*.md'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Optional release tag (e.g. v1.0.0; defaults to v<package.json version>)
+        required: false
+        default: ''
+        type: string
+      draft:
+        description: Create as Draft Release first (publish via publish-release.yml)
+        required: false
+        default: false
+        type: boolean
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  resolve_release:
+    name: Resolve & Validate Release Tag
+    runs-on: ubuntu-latest
+    outputs:
+      should_release: ${{ steps.resolve.outputs.should_release }}
+      tag: ${{ steps.resolve.outputs.tag }}
+      version: ${{ steps.resolve.outputs.version }}
+      short_sha: ${{ steps.resolve.outputs.short_sha }}
+      prerelease: ${{ steps.resolve.outputs.prerelease }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Resolve tag & guard duplicate releases
+        id: resolve
+        env:
+          INPUT_TAG: ${{ inputs.tag || '' }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch --force --tags
+
+          if [[ "${EVENT_NAME}" == "push" && "${GITHUB_REF}" == refs/tags/* ]]; then
+            tag="${REF_NAME}"
+          elif [[ -n "${INPUT_TAG}" ]]; then
+            tag="${INPUT_TAG}"
+          else
+            pkg_ver="$(node -e "console.log(JSON.parse(require('fs').readFileSync('package.json','utf8')).version.trim())")"
+            tag="v${pkg_ver}"
+          fi
+
+          if [[ ! "${tag}" =~ ^v([0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?)$ ]]; then
+            echo "Release tag must follow vX.Y.Z format: ${tag}" >&2
+            exit 1
+          fi
+          version="${BASH_REMATCH[1]}"
+          prerelease="false"
+          if [[ "${version}" == *-* ]]; then
+            prerelease="true"
+          fi
+
+          if [[ "${EVENT_NAME}" == "push" && "${GITHUB_REF}" == "refs/heads/release" ]]; then
+            if git show-ref --verify --quiet "refs/tags/${tag}"; then
+              echo "::notice::Tag ${tag} already exists; skipping stable release build (bump package.json version to cut a new release, still mirroring main)."
+              echo "should_release=false" >> "$GITHUB_OUTPUT"
+              echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+              echo "version=${version}" >> "$GITHUB_OUTPUT"
+              echo "short_sha=$(git rev-parse --short=7 HEAD)" >> "$GITHUB_OUTPUT"
+              echo "prerelease=${prerelease}" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git tag -a "${tag}" -m "Dream Atlas ${tag}"
+            git push origin "refs/tags/${tag}"
+          else
+            if ! git show-ref --verify --quiet "refs/tags/${tag}"; then
+              echo "Release tag does not exist: ${tag}" >&2
+              exit 1
+            fi
+          fi
+
+          short_sha="$(git rev-parse --short=7 "${tag}^{commit}")"
+          echo "should_release=true" >> "$GITHUB_OUTPUT"
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          echo "short_sha=${short_sha}" >> "$GITHUB_OUTPUT"
+          echo "prerelease=${prerelease}" >> "$GITHUB_OUTPUT"
+          echo "Releasing stable ${tag} (version=${version}, sha=${short_sha})"
+
+  test_gate:
+    name: Pre-release Test Gate
+    needs: resolve_release
+    if: needs.resolve_release.outputs.should_release == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout tag
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.resolve_release.outputs.tag }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - name: Frontend test & typecheck
+        run: |
+          npm ci --no-audit --no-fund
+          npx tsc -b
+          npm test
+
+      - name: Install Linux Tauri dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev \
+            libappindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            libssl-dev
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Run Rust unit tests
+        run: cargo test --manifest-path src-tauri/Cargo.toml
+
+  build:
+    name: Build Stable (${{ matrix.name }})
+    needs: [resolve_release, test_gate]
+    if: needs.resolve_release.outputs.should_release == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: windows-x64
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+            tauri_args: ''
+          - name: macos-arm64
+            os: macos-latest
+            target: aarch64-apple-darwin
+            tauri_args: '--target aarch64-apple-darwin'
+          - name: macos-x64
+            os: macos-latest
+            target: x86_64-apple-darwin
+            tauri_args: '--target x86_64-apple-darwin'
+          - name: linux-x64
+            os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            tauri_args: ''
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - name: Checkout tag
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.resolve_release.outputs.tag }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - name: Install frontend dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Sync version from tag
+        env:
+          REL_VERSION: ${{ needs.resolve_release.outputs.version }}
+        run: |
+          node -e '
+            const fs = require("fs");
+            const v = process.env.REL_VERSION.split("-")[0];
+            for (const f of ["package.json", "src-tauri/tauri.conf.json"]) {
+              const data = JSON.parse(fs.readFileSync(f, "utf8"));
+              data.version = v;
+              fs.writeFileSync(f, JSON.stringify(data, null, 2) + "\n");
+            }
+            const cargoPath = "src-tauri/Cargo.toml";
+            const cargo = fs.readFileSync(cargoPath, "utf8").replace(/^version\s*=\s*".*"/m, `version = "${v}"`);
+            fs.writeFileSync(cargoPath, cargo);
+          '
+
+      - name: Install Linux Tauri dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev \
+            libappindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            libssl-dev
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Build Tauri bundle
+        env:
+          NO_STRIP: ${{ runner.os == 'Linux' && 'true' || '' }}
+          DREAM_ATLAS_BUILD_SHA: ${{ needs.resolve_release.outputs.short_sha }}
+          DREAM_ATLAS_BUILD_CHANNEL: stable
+          DREAM_ATLAS_BUILD_VERSION: ${{ needs.resolve_release.outputs.version }}
+        run: npm run desktop:build -- ${{ matrix.tauri_args }}
+
+      - name: Collect Windows artifacts
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          REL_VERSION: ${{ needs.resolve_release.outputs.version }}
+        run: |
+          $ver = $env:REL_VERSION
+          New-Item -ItemType Directory -Force -Path dist-assets | Out-Null
+
+          $nsis = Get-ChildItem -Path "src-tauri/target" -Recurse -Filter "*-setup.exe" | Select-Object -First 1
+          if ($nsis) {
+            Copy-Item $nsis.FullName "dist-assets/Dream-Atlas_${ver}_windows-x64-setup.exe"
+          }
+
+          $msi = Get-ChildItem -Path "src-tauri/target" -Recurse -Filter "*.msi" | Select-Object -First 1
+          if ($msi) {
+            Copy-Item $msi.FullName "dist-assets/Dream-Atlas_${ver}_windows-x64.msi"
+          }
+
+          $exe = Get-ChildItem -Path "src-tauri/target" -Recurse -Filter "dream-atlas.exe" |
+            Where-Object { $_.FullName -match "\\release\\dream-atlas\.exe$" } |
+            Select-Object -First 1
+          if ($exe) {
+            $portableDir = "dist-assets/portable-stage"
+            New-Item -ItemType Directory -Force -Path $portableDir | Out-Null
+            Copy-Item $exe.FullName "$portableDir/Dream-Atlas.exe"
+            "Dream Atlas v${ver} Windows 绿色便携版`r`n双击 Dream-Atlas.exe 即可直接启动，支持当前目录原地自动升级。" |
+              Set-Content -Path "$portableDir/使用说明.txt" -Encoding UTF8
+            Compress-Archive -Path "$portableDir/*" -DestinationPath "dist-assets/Dream-Atlas_${ver}_windows-x64-portable.zip" -Force
+            Remove-Item -Recurse -Force $portableDir
+          }
+
+          Get-ChildItem dist-assets
+
+      - name: Collect macOS artifacts
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          REL_VERSION: ${{ needs.resolve_release.outputs.version }}
+          ARTIFACT_ARCH: ${{ matrix.name == 'macos-arm64' && 'arm64' || 'x64' }}
+          TARGET_TRIPLE: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist-assets
+          bundle_root="src-tauri/target/${TARGET_TRIPLE}/release/bundle"
+
+          dmg_file="$(find "${bundle_root}/dmg" -maxdepth 1 -name '*.dmg' | head -n 1 || true)"
+          if [[ -n "${dmg_file}" ]]; then
+            cp "${dmg_file}" "dist-assets/Dream-Atlas_${REL_VERSION}_macos-${ARTIFACT_ARCH}.dmg"
+          fi
+
+          app_dir="$(find "${bundle_root}/macos" -maxdepth 1 -name '*.app' | head -n 1 || true)"
+          if [[ -n "${app_dir}" ]]; then
+            tar -czf "dist-assets/Dream-Atlas_${REL_VERSION}_macos-${ARTIFACT_ARCH}.app.tar.gz" \
+              -C "$(dirname "${app_dir}")" "$(basename "${app_dir}")"
+          fi
+
+          ls -lh dist-assets
+
+      - name: Collect Linux artifacts
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          REL_VERSION: ${{ needs.resolve_release.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist-assets
+
+          appimage_file="$(find src-tauri/target -path '*/release/bundle/appimage/*.AppImage' | head -n 1 || true)"
+          if [[ -n "${appimage_file}" ]]; then
+            cp "${appimage_file}" "dist-assets/Dream-Atlas_${REL_VERSION}_linux-x64.AppImage"
+          fi
+
+          deb_file="$(find src-tauri/target -path '*/release/bundle/deb/*.deb' | head -n 1 || true)"
+          if [[ -n "${deb_file}" ]]; then
+            cp "${deb_file}" "dist-assets/Dream-Atlas_${REL_VERSION}_linux-x64.deb"
+          fi
+
+          ls -lh dist-assets
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.name }}
+          path: dist-assets/*
+          if-no-files-found: error
+
+  release:
+    name: Publish Stable Release
+    needs: [resolve_release, build]
+    if: needs.resolve_release.outputs.should_release == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout tag
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.resolve_release.outputs.tag }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Download all platform artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          path: release-assets
+          merge-multiple: true
+
+      - name: Verify artifacts & generate SHA256SUMS.txt
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd release-assets
+          ls -lh
+          mapfile -t files < <(find . -maxdepth 1 -type f ! -name 'SHA256SUMS.txt' ! -name 'latest.json' -exec basename {} \; | sort)
+          if [[ "${#files[@]}" -eq 0 ]]; then
+            echo "No release assets found!" >&2
+            exit 1
+          fi
+          sha256sum "${files[@]}" > SHA256SUMS.txt
+          sha256sum -c SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Generate Release Notes
+        shell: bash
+        env:
+          REL_TAG: ${{ needs.resolve_release.outputs.tag }}
+          REL_VERSION: ${{ needs.resolve_release.outputs.version }}
+        run: |
+          cat <<EOF > release-notes.md
+          # 🌙 Dream Atlas ${REL_TAG}（稳定正式版）
+
+          Local-First 梦境档案库、星云知识图谱与 **星梦 Agent（支持 SKILL.md 技能工坊）** 正式发布包。
+
+          ## 📦 下载说明
+
+          | 平台 | 推荐安装包 | 绿色/便携包 |
+          |---|---|---|
+          | **Windows (x64)** | \`Dream-Atlas_${REL_VERSION}_windows-x64-setup.exe\` / \`.msi\` | \`Dream-Atlas_${REL_VERSION}_windows-x64-portable.zip\` |
+          | **macOS (Apple Silicon M 系列)** | \`Dream-Atlas_${REL_VERSION}_macos-arm64.dmg\` | \`Dream-Atlas_${REL_VERSION}_macos-arm64.app.tar.gz\` |
+          | **macOS (Intel)** | \`Dream-Atlas_${REL_VERSION}_macos-x64.dmg\` | \`Dream-Atlas_${REL_VERSION}_macos-x64.app.tar.gz\` |
+          | **Linux (x64)** | \`Dream-Atlas_${REL_VERSION}_linux-x64.deb\` | \`Dream-Atlas_${REL_VERSION}_linux-x64.AppImage\` |
+
+          > 🔐 所有产物均附带 \`SHA256SUMS.txt\` 与 \`latest.json\` 静态更新清单。客户端开启「Stable 稳定通道」后即可在当前所在目录自动原地更新。
+          EOF
+
+      - name: Generate static Stable update manifest (latest.json)
+        env:
+          REL_VERSION: ${{ needs.resolve_release.outputs.version }}
+          REL_TAG: ${{ needs.resolve_release.outputs.tag }}
+          SHORT_SHA: ${{ needs.resolve_release.outputs.short_sha }}
+          REPO: ${{ github.repository }}
+        run: |
+          node scripts/generate-update-manifest.mjs \
+            --assets-dir release-assets \
+            --version "${REL_VERSION}" \
+            --tag "${REL_TAG}" \
+            --channel stable \
+            --sha "${SHORT_SHA}" \
+            --repo "${REPO}" \
+            --notes-file release-notes.md \
+            --output release-assets/latest.json
+          test -s release-assets/latest.json
+
+      - name: Publish Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.resolve_release.outputs.tag }}
+          name: Dream Atlas ${{ needs.resolve_release.outputs.tag }}
+          body_path: release-notes.md
+          generate_release_notes: true
+          draft: ${{ inputs.draft == true }}
+          prerelease: ${{ needs.resolve_release.outputs.prerelease == 'true' }}
+          make_latest: ${{ needs.resolve_release.outputs.prerelease == 'true' && 'false' || 'true' }}
+          fail_on_unmatched_files: true
+          files: release-assets/*
+
+  sync_main_mirror:
+    name: Sync main branch mirror
+    needs: [resolve_release, release]
+    if: always() && github.ref == 'refs/heads/release' && (needs.release.result == 'success' || needs.release.result == 'skipped')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout release branch
+        uses: actions/checkout@v4
+        with:
+          ref: release
+          fetch-depth: 0
+
+      - name: Mirror release -> main
+        run: |
+          git push origin HEAD:refs/heads/main

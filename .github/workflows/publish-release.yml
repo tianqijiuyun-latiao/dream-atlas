@@ -1,0 +1,51 @@
+name: Publish Draft Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Draft release tag to validate & publish (e.g. v1.0.0)
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    name: Validate checksums & publish draft release
+    runs-on: ubuntu-latest
+    steps:
+      - name: Validate & publish GitHub Release
+        uses: actions/github-script@v7
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
+        with:
+          script: |
+            const tag = String(process.env.RELEASE_TAG || '').trim();
+            if (!/^v\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/.test(tag)) {
+              core.setFailed(`Invalid release tag: ${tag}`);
+              return;
+            }
+            const { owner, repo } = context.repo;
+            const { data: release } = await github.rest.repos.getReleaseByTag({
+              owner,
+              repo,
+              tag
+            });
+            const hasChecksums = release.assets.some(a => a.name === 'SHA256SUMS.txt');
+            if (!hasChecksums) {
+              core.setFailed(`Release ${tag} is missing SHA256SUMS.txt`);
+              return;
+            }
+            if (!release.draft) {
+              core.info(`Release ${tag} is already published.`);
+              return;
+            }
+            await github.rest.repos.updateRelease({
+              owner,
+              repo,
+              release_id: release.id,
+              draft: false
+            });
+            core.info(`Published Dream Atlas ${tag} (${release.assets.length} assets).`);
