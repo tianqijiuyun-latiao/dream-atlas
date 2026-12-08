@@ -11,15 +11,22 @@ use rusqlite::{params, OptionalExtension};
 use serde_json::{json, Value};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
-    Arc,
+    Arc, OnceLock,
 };
 use std::time::Duration;
 
-pub(super) fn build_http_client(timeout_secs: u64) -> AppResult<Client> {
-    Client::builder()
-        .user_agent("DreamAtlas/1.0")
-        .timeout(Duration::from_secs(timeout_secs))
-        .build()
+pub(super) fn shared_http_client() -> AppResult<&'static Client> {
+    static CLIENT: OnceLock<Result<Client, String>> = OnceLock::new();
+    let res = CLIENT.get_or_init(|| {
+        Client::builder()
+            .user_agent("DreamAtlas/1.0")
+            .connect_timeout(Duration::from_secs(15))
+            .pool_max_idle_per_host(8)
+            .pool_idle_timeout(Duration::from_secs(90))
+            .build()
+            .map_err(|e| e.to_string())
+    });
+    res.as_ref()
         .map_err(|e| AppError::Internal(format!("初始化 HTTP 客户端失败: {e}")))
 }
 
@@ -166,9 +173,10 @@ pub(super) async fn call_provider_messages_internal(
             for (role, content) in messages {
                 msg_list.push(json!({ "role": role, "content": content }));
             }
-            let client = build_http_client(timeout_override.unwrap_or(75))?;
+            let client = shared_http_client()?;
             let resp = client
                 .post(&url)
+                .timeout(Duration::from_secs(timeout_override.unwrap_or(75)))
                 .json(&json!({
                     "model": provider.model,
                     "stream": false,
@@ -212,9 +220,10 @@ pub(super) async fn call_provider_messages_internal(
                     })
                 })
                 .collect();
-            let client = build_http_client(timeout_override.unwrap_or(45))?;
+            let client = shared_http_client()?;
             let resp = client
                 .post(&url)
+                .timeout(Duration::from_secs(timeout_override.unwrap_or(45)))
                 .header("x-api-key", api_key)
                 .header("anthropic-version", "2023-06-01")
                 .json(&json!({
@@ -263,9 +272,10 @@ pub(super) async fn call_provider_messages_internal(
                     })
                 })
                 .collect();
-            let client = build_http_client(timeout_override.unwrap_or(45))?;
+            let client = shared_http_client()?;
             let resp = client
                 .post(&url)
+                .timeout(Duration::from_secs(timeout_override.unwrap_or(45)))
                 .json(&json!({
                     "systemInstruction": { "parts": [{ "text": system_prompt }] },
                     "contents": contents
@@ -318,7 +328,7 @@ pub(super) async fn call_provider_messages_internal(
                 msg_list.push(json!({ "role": role, "content": content }));
             }
             let payload = build_openai_chat_payload(&provider.model, &msg_list, false, max_tokens);
-            let client = build_http_client(timeout_override.unwrap_or(45))?;
+            let client = shared_http_client()?;
             let mut last_status = 0u16;
             let mut last_text = String::new();
             let mut got_html = false;
@@ -330,6 +340,7 @@ pub(super) async fn call_provider_messages_internal(
                 for attempt in 0..=max_retries {
                     let resp = client
                         .post(url)
+                        .timeout(Duration::from_secs(timeout_override.unwrap_or(45)))
                         .bearer_auth(&api_key)
                         .json(&payload)
                         .send()
@@ -445,7 +456,7 @@ pub async fn call_provider_messages_stream<F>(
 where
     F: FnMut(&str) + Send,
 {
-    let client = build_http_client(120)?;
+    let client = shared_http_client()?;
     let mut full_reply = String::new();
     let mut buffer: Vec<u8> = Vec::new();
 
@@ -458,6 +469,7 @@ where
             }
             let mut resp = client
                 .post(&url)
+                .timeout(Duration::from_secs(120))
                 .json(&json!({
                     "model": provider.model,
                     "stream": true,
@@ -509,6 +521,7 @@ where
                 .collect();
             let mut resp = client
                 .post(&url)
+                .timeout(Duration::from_secs(120))
                 .header("x-api-key", api_key)
                 .header("anthropic-version", "2023-06-01")
                 .json(&json!({
@@ -578,6 +591,7 @@ where
                 .collect();
             let mut resp = client
                 .post(&url)
+                .timeout(Duration::from_secs(120))
                 .json(&json!({
                     "systemInstruction": { "parts": [{ "text": system_prompt }] },
                     "contents": contents
@@ -648,6 +662,7 @@ where
                 let has_next_url = idx + 1 < urls.len();
                 let resp = client
                     .post(url)
+                    .timeout(Duration::from_secs(120))
                     .bearer_auth(&api_key)
                     .header("Accept", "text/event-stream")
                     .json(&payload)

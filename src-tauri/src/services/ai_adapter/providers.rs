@@ -1,6 +1,6 @@
 ﻿use super::chat::{
-    build_http_client, call_provider_messages_internal, is_html_response, normalize_gemini_base,
-    normalize_openai_endpoint_urls,
+    call_provider_messages_internal, is_html_response, normalize_gemini_base,
+    normalize_openai_endpoint_urls, shared_http_client,
 };
 use crate::db::Database;
 use crate::error::{AppError, AppResult};
@@ -361,13 +361,14 @@ pub async fn probe_provider_models(
         },
     };
 
-    let client = build_http_client(12)?;
+    let client = shared_http_client()?;
 
     match input.protocol.as_str() {
         "ollama" => {
             let url = format!("{base_url}/api/tags");
             let resp = client
                 .get(&url)
+                .timeout(std::time::Duration::from_secs(12))
                 .send()
                 .await
                 .map_err(|e| AppError::AiTimeout(format!("连接本地 Ollama 失败 ({url}): {e}")))?;
@@ -406,6 +407,7 @@ pub async fn probe_provider_models(
             let url = format!("{base}/models?key={api_key}");
             let resp = client
                 .get(&url)
+                .timeout(std::time::Duration::from_secs(12))
                 .send()
                 .await
                 .map_err(|e| AppError::AiTimeout(format!("拉取 Gemini 模型失败: {e}")))?;
@@ -444,6 +446,7 @@ pub async fn probe_provider_models(
             };
             let resp = client
                 .get(&url)
+                .timeout(std::time::Duration::from_secs(12))
                 .header("x-api-key", api_key)
                 .header("anthropic-version", "2023-06-01")
                 .send()
@@ -480,7 +483,13 @@ pub async fn probe_provider_models(
             let mut parsed_body: Option<Value> = None;
 
             for url in urls {
-                let resp = match client.get(&url).bearer_auth(&api_key).send().await {
+                let resp = match client
+                    .get(&url)
+                    .timeout(std::time::Duration::from_secs(12))
+                    .bearer_auth(&api_key)
+                    .send()
+                    .await
+                {
                     Ok(r) => r,
                     Err(e) => {
                         last_err = format!("拉取模型列表失败: {e}");

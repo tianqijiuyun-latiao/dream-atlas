@@ -1,13 +1,17 @@
 ﻿use super::{parse_sensory_json, type_label};
 use crate::core::dual_link::{extract_dual_links, merge_confirmed_entity_ids};
-use crate::core::search::{delete_dream_search_tokens, search_dream_ids, upsert_dream_search_tokens};
+use crate::core::search::{
+    delete_dream_search_tokens, delete_dream_search_tokens_by_rowid, search_dream_ids,
+    upsert_dream_search_tokens,
+};
 use crate::db::{seed, Database};
 use crate::error::{AppError, AppResult};
 use crate::models::*;
 use crate::services::security;
 use chrono::Utc;
-use rusqlite::{params, Connection, OptionalExtension};
-use std::collections::HashSet;
+use rusqlite::{params, params_from_iter, Connection, OptionalExtension};
+use std::collections::{HashMap, HashSet};
+use std::sync::OnceLock;
 use std::time::Instant;
 
 pub fn get_setting(conn: &Connection, key: &str) -> AppResult<Option<String>> {
@@ -30,63 +34,100 @@ pub fn set_setting(conn: &Connection, key: &str, value: &str) -> AppResult<()> {
     Ok(())
 }
 
+fn row_to_dream_record(r: &rusqlite::Row<'_>) -> rusqlite::Result<DreamRecordDto> {
+    let sensory_raw: String = r.get(10)?;
+    let emotion_raw: String = r.get(11)?;
+    let emotion_tags: Vec<String> = serde_json::from_str(&emotion_raw).unwrap_or_default();
+    Ok(DreamRecordDto {
+        id: r.get(0)?,
+        title: r.get(1)?,
+        raw_content: r.get(2)?,
+        acts: Vec::new(),
+        date_type: r.get(3)?,
+        dream_date: r.get(4)?,
+        fuzzy_era: r.get(5)?,
+        era_order: r.get(6)?,
+        era_label: r.get(7)?,
+        dream_type: r.get(8)?,
+        lucidity_score: r.get::<_, i64>(9)?.clamp(1, 5) as u8,
+        sensory_intensities: parse_sensory_json(&sensory_raw),
+        emotion_tags,
+        reality_anchor: r.get(12)?,
+        status: r.get(13)?,
+        source_label: r.get(14)?,
+        audio_path: r.get(15)?,
+        series_id: r.get(16)?,
+        is_public: r.get::<_, i64>(17)? != 0,
+        public_post_id: r.get(18)?,
+        confirmed_entity_ids: Vec::new(),
+        ai_suggestions: Vec::new(),
+        ai_chat: Vec::new(),
+        novel_chapters: Vec::new(),
+        created_at: r.get(19)?,
+        updated_at: r.get(20)?,
+    })
+}
+
 pub(super) fn load_dream_by_id(conn: &Connection, dream_id: &str) -> AppResult<Option<DreamRecordDto>> {
-    let row = conn
-        .query_row(
-            "SELECT id, title, raw_content, date_type, dream_date, fuzzy_era, era_order, era_label,
-                    dream_type, lucidity_score, sensory_intensities, emotion_tags, reality_anchor,
-                    status, source_label, audio_path, series_id, is_public, public_post_id,
-                    created_at, updated_at
-             FROM dreams WHERE id = ?1",
-            params![dream_id],
-            |r| {
-                let sensory_raw: String = r.get(10)?;
-                let emotion_raw: String = r.get(11)?;
-                let emotion_tags: Vec<String> =
-                    serde_json::from_str(&emotion_raw).unwrap_or_default();
-                Ok(DreamRecordDto {
-                    id: r.get(0)?,
-                    title: r.get(1)?,
-                    raw_content: r.get(2)?,
-                    acts: Vec::new(),
-                    date_type: r.get(3)?,
-                    dream_date: r.get(4)?,
-                    fuzzy_era: r.get(5)?,
-                    era_order: r.get(6)?,
-                    era_label: r.get(7)?,
-                    dream_type: r.get(8)?,
-                    lucidity_score: r.get::<_, i64>(9)?.clamp(1, 5) as u8,
-                    sensory_intensities: parse_sensory_json(&sensory_raw),
-                    emotion_tags,
-                    reality_anchor: r.get(12)?,
-                    status: r.get(13)?,
-                    source_label: r.get(14)?,
-                    audio_path: r.get(15)?,
-                    series_id: r.get(16)?,
-                    is_public: r.get::<_, i64>(17)? != 0,
-                    public_post_id: r.get(18)?,
-                    confirmed_entity_ids: Vec::new(),
-                    ai_suggestions: Vec::new(),
-                    ai_chat: Vec::new(),
-                    novel_chapters: Vec::new(),
-                    created_at: r.get(19)?,
-                    updated_at: r.get(20)?,
-                })
-            },
-        )
-        .optional()?;
+    let mut list = load_dreams_by_ids(conn, &[dream_id.to_string()])?;
+    Ok(list.pop())
+}
 
-    let Some(mut dream) = row else {
-        return Ok(None);
-    };
+pub fn load_dream_by_id_pub(db: &Database, dream_id: &str) -> AppResult<Option<DreamRecordDto>> {
+    db.with_read_conn(|conn| load_dream_by_id(conn, dream_id))
+}
 
-    // Load acts
-    let mut act_stmt = conn.prepare(
-        "SELECT id, dream_id, act_order, title, transition_type, content
-         FROM dream_acts WHERE dream_id = ?1 ORDER BY act_order ASC",
+pub fn load_dreams_by_series(conn: &Connection, series_id: &str) -> AppResult<Vec<DreamRecordDto>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT id FROM dreams WHERE series_id = ?1 ORDER BY era_order ASC, created_at ASC",
     )?;
-    let acts = act_stmt
-        .query_map(params![dream_id], |r| {
+    let ids: Vec<String> = stmt
+        .query_map(params![series_id], |r| r.get(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    load_dreams_by_ids(conn, &ids)
+}
+
+pub fn load_dreams_by_ids(conn: &Connection, ids: &[String]) -> AppResult<Vec<DreamRecordDto>> {
+    let mut unique_ids: Vec<String> = Vec::with_capacity(ids.len());
+    let mut seen: HashSet<&str> = HashSet::with_capacity(ids.len());
+    for id in ids {
+        if !id.is_empty() && seen.insert(id.as_str()) {
+            unique_ids.push(id.clone());
+        }
+    }
+    if unique_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let placeholders = vec!["?"; unique_ids.len()].join(", ");
+
+    let sql_dreams = format!(
+        "SELECT id, title, raw_content, date_type, dream_date, fuzzy_era, era_order, era_label,
+                dream_type, lucidity_score, sensory_intensities, emotion_tags, reality_anchor,
+                status, source_label, audio_path, series_id, is_public, public_post_id,
+                created_at, updated_at
+         FROM dreams WHERE id IN ({placeholders})"
+    );
+    let mut dream_map: HashMap<String, DreamRecordDto> = HashMap::with_capacity(unique_ids.len());
+    {
+        let mut stmt = conn.prepare(&sql_dreams)?;
+        let rows = stmt.query_map(params_from_iter(unique_ids.iter()), row_to_dream_record)?;
+        for d in rows {
+            let d = d?;
+            dream_map.insert(d.id.clone(), d);
+        }
+    }
+    if dream_map.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let sql_acts = format!(
+        "SELECT id, dream_id, act_order, title, transition_type, content
+         FROM dream_acts WHERE dream_id IN ({placeholders}) ORDER BY dream_id ASC, act_order ASC"
+    );
+    {
+        let mut stmt = conn.prepare(&sql_acts)?;
+        let rows = stmt.query_map(params_from_iter(unique_ids.iter()), |r| {
             Ok(DreamActDto {
                 id: r.get(0)?,
                 dream_id: r.get(1)?,
@@ -95,76 +136,97 @@ pub(super) fn load_dream_by_id(conn: &Connection, dream_id: &str) -> AppResult<O
                 transition_type: r.get(4)?,
                 content: r.get(5)?,
             })
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    dream.acts = acts;
+        })?;
+        for act in rows.flatten() {
+            if let Some(d) = dream_map.get_mut(&act.dream_id) {
+                d.acts.push(act);
+            }
+        }
+    }
 
-    // Load confirmed & pending entity links
-    let mut link_stmt = conn.prepare(
-        "SELECT l.entity_id, l.status, l.confidence, e.name, e.entity_type
+    let sql_links = format!(
+        "SELECT l.dream_id, l.entity_id, l.status, l.confidence, e.name, e.entity_type
          FROM dream_entity_links l
          JOIN entities e ON e.id = l.entity_id
-         WHERE l.dream_id = ?1
-         ORDER BY l.created_at ASC",
-    )?;
-    let link_rows = link_stmt.query_map(params![dream_id], |r| {
-        Ok((
-            r.get::<_, String>(0)?,
-            r.get::<_, String>(1)?,
-            r.get::<_, Option<f64>>(2)?,
-            r.get::<_, String>(3)?,
-            r.get::<_, String>(4)?,
-        ))
-    })?;
-    for item in link_rows.flatten() {
-        let (entity_id, status, conf, name, etype) = item;
-        if status == "confirmed" {
-            dream.confirmed_entity_ids.push(entity_id);
-        } else if status == "pending" {
-            dream.ai_suggestions.push(AiCandidateDto {
-                name,
-                type_label: type_label(&etype).to_string(),
-                entity_type: etype,
-                confidence: conf.unwrap_or(0.8),
-            });
-        }
-    }
-
-    // Load ai_artifacts (qa_interpret & novel_chapter)
-    let mut art_stmt = conn.prepare(
-        "SELECT id, artifact_type, title, content_or_path, created_at
-         FROM ai_artifacts WHERE dream_id = ?1 ORDER BY created_at ASC",
-    )?;
-    let art_rows = art_stmt.query_map(params![dream_id], |r| {
-        Ok((
-            r.get::<_, String>(0)?,
-            r.get::<_, String>(1)?,
-            r.get::<_, String>(2)?,
-            r.get::<_, String>(3)?,
-            r.get::<_, String>(4)?,
-        ))
-    })?;
-    for row in art_rows.flatten() {
-        let (art_id, art_type, title, content, created_at) = row;
-        if art_type == "qa_interpret" {
-            if let Ok(msgs) = serde_json::from_str::<Vec<AiChatMessageDto>>(&content) {
-                dream.ai_chat = msgs;
+         WHERE l.dream_id IN ({placeholders})
+         ORDER BY l.created_at ASC"
+    );
+    {
+        let mut stmt = conn.prepare(&sql_links)?;
+        let rows = stmt.query_map(params_from_iter(unique_ids.iter()), |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, Option<f64>>(3)?,
+                r.get::<_, String>(4)?,
+                r.get::<_, String>(5)?,
+            ))
+        })?;
+        for (did, entity_id, status, conf, name, etype) in rows.flatten() {
+            if let Some(d) = dream_map.get_mut(&did) {
+                if status == "confirmed" {
+                    d.confirmed_entity_ids.push(entity_id);
+                } else if status == "pending" {
+                    d.ai_suggestions.push(AiCandidateDto {
+                        name,
+                        type_label: type_label(&etype).to_string(),
+                        entity_type: etype,
+                        confidence: conf.unwrap_or(0.8),
+                    });
+                }
             }
-        } else if art_type == "novel_chapter" {
-            let body = serde_json::from_str::<serde_json::Value>(&content)
-                .ok()
-                .and_then(|v| v.get("body").and_then(|b| b.as_str()).map(String::from))
-                .unwrap_or(content);
-            dream.novel_chapters.push(NovelChapterDto {
-                id: art_id,
-                title,
-                body,
-                created_at,
-            });
         }
     }
 
-    Ok(Some(dream))
+    let sql_arts = format!(
+        "SELECT dream_id, id, artifact_type, title, content_or_path, created_at
+         FROM ai_artifacts
+         WHERE dream_id IN ({placeholders})
+           AND artifact_type IN ('qa_interpret', 'novel_chapter')
+         ORDER BY created_at ASC"
+    );
+    {
+        let mut stmt = conn.prepare(&sql_arts)?;
+        let rows = stmt.query_map(params_from_iter(unique_ids.iter()), |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, String>(4)?,
+                r.get::<_, String>(5)?,
+            ))
+        })?;
+        for (did, art_id, art_type, title, content, created_at) in rows.flatten() {
+            if let Some(d) = dream_map.get_mut(&did) {
+                if art_type == "qa_interpret" {
+                    if let Ok(msgs) = serde_json::from_str::<Vec<AiChatMessageDto>>(&content) {
+                        d.ai_chat = msgs;
+                    }
+                } else if art_type == "novel_chapter" {
+                    let body = serde_json::from_str::<serde_json::Value>(&content)
+                        .ok()
+                        .and_then(|v| v.get("body").and_then(|b| b.as_str()).map(String::from))
+                        .unwrap_or(content);
+                    d.novel_chapters.push(NovelChapterDto {
+                        id: art_id,
+                        title,
+                        body,
+                        created_at,
+                    });
+                }
+            }
+        }
+    }
+
+    let mut out = Vec::with_capacity(unique_ids.len());
+    for id in unique_ids {
+        if let Some(d) = dream_map.remove(&id) {
+            out.push(d);
+        }
+    }
+    Ok(out)
 }
 
 pub fn load_all_entities(conn: &Connection) -> AppResult<Vec<EntityDto>> {
@@ -189,23 +251,128 @@ pub fn load_all_entities(conn: &Connection) -> AppResult<Vec<EntityDto>> {
 }
 
 pub fn load_all_dreams(conn: &Connection) -> AppResult<Vec<DreamRecordDto>> {
-    let mut stmt = conn.prepare(
-        "SELECT id FROM dreams ORDER BY era_order DESC, created_at DESC",
-    )?;
-    let ids: Vec<String> = stmt
-        .query_map([], |r| r.get(0))?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    let mut out = Vec::with_capacity(ids.len());
-    for id in ids {
-        if let Some(d) = load_dream_by_id(conn, &id)? {
-            out.push(d);
+    let mut dreams: Vec<DreamRecordDto> = {
+        let mut stmt = conn.prepare(
+            "SELECT id, title, raw_content, date_type, dream_date, fuzzy_era, era_order, era_label,
+                    dream_type, lucidity_score, sensory_intensities, emotion_tags, reality_anchor,
+                    status, source_label, audio_path, series_id, is_public, public_post_id,
+                    created_at, updated_at
+             FROM dreams ORDER BY era_order DESC, created_at DESC",
+        )?;
+        let rows = stmt
+            .query_map([], row_to_dream_record)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        rows
+    };
+    if dreams.is_empty() {
+        return Ok(dreams);
+    }
+
+    let idx_by_id: HashMap<String, usize> = dreams
+        .iter()
+        .enumerate()
+        .map(|(i, d)| (d.id.clone(), i))
+        .collect();
+
+    {
+        let mut stmt = conn.prepare(
+            "SELECT id, dream_id, act_order, title, transition_type, content
+             FROM dream_acts ORDER BY dream_id ASC, act_order ASC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(DreamActDto {
+                id: r.get(0)?,
+                dream_id: r.get(1)?,
+                act_order: r.get(2)?,
+                title: r.get(3)?,
+                transition_type: r.get(4)?,
+                content: r.get(5)?,
+            })
+        })?;
+        for act in rows.flatten() {
+            if let Some(&idx) = idx_by_id.get(&act.dream_id) {
+                dreams[idx].acts.push(act);
+            }
         }
     }
-    Ok(out)
+
+    {
+        let mut stmt = conn.prepare(
+            "SELECT l.dream_id, l.entity_id, l.status, l.confidence, e.name, e.entity_type
+             FROM dream_entity_links l
+             JOIN entities e ON e.id = l.entity_id
+             ORDER BY l.created_at ASC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, Option<f64>>(3)?,
+                r.get::<_, String>(4)?,
+                r.get::<_, String>(5)?,
+            ))
+        })?;
+        for (did, entity_id, status, conf, name, etype) in rows.flatten() {
+            if let Some(&idx) = idx_by_id.get(&did) {
+                if status == "confirmed" {
+                    dreams[idx].confirmed_entity_ids.push(entity_id);
+                } else if status == "pending" {
+                    dreams[idx].ai_suggestions.push(AiCandidateDto {
+                        name,
+                        type_label: type_label(&etype).to_string(),
+                        entity_type: etype,
+                        confidence: conf.unwrap_or(0.8),
+                    });
+                }
+            }
+        }
+    }
+
+    {
+        let mut stmt = conn.prepare(
+            "SELECT dream_id, id, artifact_type, title, content_or_path, created_at
+             FROM ai_artifacts
+             WHERE dream_id IS NOT NULL AND artifact_type IN ('qa_interpret', 'novel_chapter')
+             ORDER BY created_at ASC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, String>(4)?,
+                r.get::<_, String>(5)?,
+            ))
+        })?;
+        for (did, art_id, art_type, title, content, created_at) in rows.flatten() {
+            if let Some(&idx) = idx_by_id.get(&did) {
+                if art_type == "qa_interpret" {
+                    if let Ok(msgs) = serde_json::from_str::<Vec<AiChatMessageDto>>(&content) {
+                        dreams[idx].ai_chat = msgs;
+                    }
+                } else if art_type == "novel_chapter" {
+                    let body = serde_json::from_str::<serde_json::Value>(&content)
+                        .ok()
+                        .and_then(|v| v.get("body").and_then(|b| b.as_str()).map(String::from))
+                        .unwrap_or(content);
+                    dreams[idx].novel_chapters.push(NovelChapterDto {
+                        id: art_id,
+                        title,
+                        body,
+                        created_at,
+                    });
+                }
+            }
+        }
+    }
+
+    Ok(dreams)
 }
 
 pub fn load_vault_state(db: &Database) -> AppResult<VaultStateDto> {
-    db.with_conn(|conn| {
+    db.with_read_conn(|conn| {
         let theme = get_setting(conn, "theme")?.unwrap_or_else(|| "starlight".into());
         let ai_mode = get_setting(conn, "ai_mode")?.unwrap_or_else(|| "offline".into());
         let hero_collapsed =
@@ -336,7 +503,7 @@ pub fn load_vault_state(db: &Database) -> AppResult<VaultStateDto> {
 
 pub fn get_vault_status(db: &Database, watching: bool) -> AppResult<VaultStatusDto> {
     let has_pin = security::has_pin_lock(db)?;
-    db.with_conn(|conn| {
+    db.with_read_conn(|conn| {
         let dream_count: i64 = conn.query_row("SELECT COUNT(*) FROM dreams", [], |r| r.get(0))?;
         let entity_count: i64 =
             conn.query_row("SELECT COUNT(*) FROM entities", [], |r| r.get(0))?;
@@ -383,7 +550,9 @@ pub fn update_ui_settings(
 }
 
 pub fn upsert_reality_log(db: &Database, mut log: RealityLogDto) -> AppResult<RealityLogDto> {
-    let date_re = regex::Regex::new(r"^\d{4}-\d{2}-\d{2}$").expect("valid date regex");
+    static DATE_RE: OnceLock<regex::Regex> = OnceLock::new();
+    let date_re =
+        DATE_RE.get_or_init(|| regex::Regex::new(r"^\d{4}-\d{2}-\d{2}$").expect("valid date regex"));
     if !date_re.is_match(log.log_date.trim()) {
         return Err(AppError::Validation("观测日期格式必须为 YYYY-MM-DD".into()));
     }
@@ -732,8 +901,19 @@ pub fn upsert_dream(
 
 pub fn delete_dream(db: &Database, dream_id: &str) -> AppResult<()> {
     db.with_tx(|tx| {
+        let dream_rowid: Option<i64> = tx
+            .query_row(
+                "SELECT rowid FROM dreams WHERE id = ?1",
+                params![dream_id],
+                |r| r.get(0),
+            )
+            .optional()?;
         tx.execute("DELETE FROM dreams WHERE id = ?1", params![dream_id])?;
-        delete_dream_search_tokens(tx, dream_id)?;
+        if let Some(rid) = dream_rowid {
+            delete_dream_search_tokens_by_rowid(tx, rid)?;
+        } else {
+            delete_dream_search_tokens(tx, dream_id)?;
+        }
         Ok(())
     })
 }
@@ -741,19 +921,30 @@ pub fn delete_dream(db: &Database, dream_id: &str) -> AppResult<()> {
 pub fn search_vault(db: &Database, query: &str) -> AppResult<SearchResultDto> {
     let started = Instant::now();
     let trimmed = query.trim().to_string();
-    db.with_conn(|conn| {
+    db.with_read_conn(|conn| {
         let dream_ids = search_dream_ids(conn, &trimmed, 24)?;
-        let mut dreams = Vec::with_capacity(dream_ids.len());
-        for id in dream_ids {
-            if let Some(d) = load_dream_by_id(conn, &id)? {
-                dreams.push(d);
-            }
-        }
+        let dreams = load_dreams_by_ids(conn, &dream_ids)?;
 
         let entities = if trimmed.is_empty() {
-            load_all_entities(conn)?.into_iter().take(12).collect()
+            let mut stmt = conn.prepare_cached(
+                "SELECT id, entity_type, name, normalized_name, aliases, is_real_world, description
+                 FROM entities ORDER BY created_at ASC, name ASC LIMIT 12",
+            )?;
+            let rows = stmt.query_map([], |r| {
+                let aliases_raw: String = r.get(4)?;
+                Ok(EntityDto {
+                    id: r.get(0)?,
+                    entity_type: r.get(1)?,
+                    name: r.get(2)?,
+                    normalized_name: r.get(3)?,
+                    aliases: serde_json::from_str(&aliases_raw).unwrap_or_default(),
+                    is_real_world: r.get::<_, i64>(5)? != 0,
+                    description: r.get(6)?,
+                })
+            })?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
         } else {
-            let mut stmt = conn.prepare(
+            let mut stmt = conn.prepare_cached(
                 "SELECT id, entity_type, name, normalized_name, aliases, is_real_world, description
                  FROM entities
                  WHERE instr(lower(name), lower(?1)) > 0

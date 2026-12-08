@@ -246,6 +246,39 @@ pub fn run_migrations(conn: &Connection, sqlite_vec_loaded: bool) -> AppResult<b
         )?;
     }
 
+    if current_version < 9 {
+        conn.execute_batch(
+            "DROP TRIGGER IF EXISTS trg_dreams_fts_insert;
+             DROP TRIGGER IF EXISTS trg_dreams_fts_delete;
+             DROP TRIGGER IF EXISTS trg_dreams_fts_update;
+             DROP TABLE IF EXISTS dreams_fts;
+
+             CREATE INDEX IF NOT EXISTS idx_dreams_title_norm
+                 ON dreams(LOWER(TRIM(title)));
+             CREATE INDEX IF NOT EXISTS idx_dreams_era_created
+                 ON dreams(era_order DESC, created_at DESC);
+
+             CREATE TEMP TABLE _tmp_fts_align AS
+             SELECT d.rowid AS dream_rowid,
+                    MAX(t.dream_id) AS dream_id,
+                    MAX(t.title_tokens) AS title_tokens,
+                    MAX(t.content_tokens) AS content_tokens,
+                    MAX(t.meta_tokens) AS meta_tokens
+             FROM dreams_search_tokens t
+             JOIN dreams d ON d.id = t.dream_id
+             GROUP BY d.rowid;
+
+             DELETE FROM dreams_search_tokens;
+
+             INSERT INTO dreams_search_tokens(rowid, dream_id, title_tokens, content_tokens, meta_tokens)
+             SELECT dream_rowid, dream_id, title_tokens, content_tokens, meta_tokens
+             FROM _tmp_fts_align;
+
+             DROP TABLE _tmp_fts_align;
+             PRAGMA user_version = 9;",
+        )?;
+    }
+
     let mut vec_ready = false;
     if sqlite_vec_loaded {
         if conn.execute_batch(SCHEMA_VEC).is_ok() {

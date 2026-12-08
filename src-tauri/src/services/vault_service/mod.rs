@@ -176,4 +176,131 @@ mod tests {
         empty2.acts.clear();
         upsert_dream(&db, empty2, false).unwrap();
     }
+
+    #[test]
+    fn phase1_scaling_bench_1000_dreams() {
+        struct BenchDir(std::path::PathBuf);
+        impl Drop for BenchDir {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let dir = BenchDir(
+            std::env::temp_dir().join(format!("dream_atlas_bench_{}", uuid::Uuid::new_v4().simple())),
+        );
+        std::fs::create_dir_all(&dir.0).unwrap();
+        let db = Database::open(&dir.0).expect("open bench db");
+        crate::core::search::warmup_jieba();
+
+        db.with_tx(|tx| {
+            let mut entity_ids = Vec::with_capacity(20);
+            for e in 0..20 {
+                let eid = format!("ent_bench_{e}");
+                let ename = format!("星象实体{e}");
+                tx.execute(
+                    "INSERT INTO entities(id, entity_type, name, normalized_name, aliases, is_real_world, description, created_at, updated_at)
+                     VALUES (?1, 'symbol', ?2, ?3, '[]', 0, '基准测试实体', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+                    rusqlite::params![eid, ename, format!("norm_bench_{e}")],
+                )?;
+                entity_ids.push(eid);
+            }
+
+            let base_body = "昨晚在梦里穿过一层又一层的雾气与银色长廊，走向漂浮在夜空边缘的星海图书馆。书架之间悬挂着微弱的风铃与潮汐投影，仿佛每一次翻页都会改写城市角落的记忆轨迹。";
+            let long_body = format!("{base_body} {base_body} {base_body} #星海 #清醒梦 [[星象实体0]]");
+
+            for i in 0..1000 {
+                let did = format!("d_bench_{i:04}");
+                let title = if i == 42 {
+                    "星海图书馆的玻璃走廊".to_string()
+                } else {
+                    format!("凌晨梦境记录片段 #{i:04}")
+                };
+                let body = if i % 25 == 0 {
+                    long_body.clone()
+                } else {
+                    format!("第{i}夜的梦境场景在黎明薄雾与镜面阶梯之间延展，#梦境日记 #记录 #{i} {base_body}")
+                };
+                let date_str = format!("2025-{:02}-{:02}", (i % 12) + 1, (i % 28) + 1);
+                let era_order = 20250000 + i as i64;
+                tx.execute(
+                    "INSERT INTO dreams(id, title, raw_content, date_type, dream_date, fuzzy_era, era_order, era_label, dream_type, lucidity_score, sensory_intensities, emotion_tags, reality_anchor, status, source_label, audio_path, series_id, is_public, public_post_id, created_at, updated_at)
+                     VALUES (?1, ?2, ?3, 'exact', ?4, '', ?5, '2025年', 'vivid', 4, '{\"tactile\":4}', '[\"平静\",\"惊奇\"]', '清晨醒来仍记得光泽', 'organized', '基准测试', NULL, NULL, 0, NULL, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+                    rusqlite::params![did, title, body, date_str, era_order],
+                )?;
+
+                for k in 0..3 {
+                    let eid = &entity_ids[(i + k) % entity_ids.len()];
+                    tx.execute(
+                        "INSERT INTO dream_entity_links(dream_id, entity_id, role_context, source, status, link_origin, confidence, mention_count, created_at, updated_at)
+                         VALUES (?1, ?2, '基准测试关联', 'manual', 'confirmed', 'inline', 0.9, 1, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+                        rusqlite::params![did, eid],
+                    )?;
+                }
+
+                crate::core::search::upsert_dream_search_tokens(
+                    tx,
+                    &did,
+                    &title,
+                    &body,
+                    "",
+                    &["平静".to_string(), "惊奇".to_string()],
+                    "清晨醒来仍记得光泽",
+                )?;
+            }
+            Ok(())
+        })
+        .expect("insert 1000 bench dreams");
+
+        let t0 = std::time::Instant::now();
+        let all = db.with_read_conn(load_all_dreams).unwrap();
+        let load_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        assert!(all.len() >= 1010, "expected >= 1010 dreams, got {}", all.len());
+
+        let t1 = std::time::Instant::now();
+        let fts_res = search_vault(&db, "星海图书馆").unwrap();
+        let search_fts_ms = t1.elapsed().as_secs_f64() * 1000.0;
+        assert!(!fts_res.dreams.is_empty());
+
+        let t2 = std::time::Instant::now();
+        let single_res = search_vault(&db, "雾").unwrap();
+        let search_single_ms = t2.elapsed().as_secs_f64() * 1000.0;
+        assert!(!single_res.dreams.is_empty());
+
+        let t3 = std::time::Instant::now();
+        let sim_res = crate::services::ai_adapter::find_similar_dreams_hybrid(&db, "d_bench_0042", 5).unwrap();
+        let similar_ms = t3.elapsed().as_secs_f64() * 1000.0;
+        assert!(!sim_res.is_empty());
+
+        let mut sample_update = all.iter().find(|d| d.id == "d_bench_0042").unwrap().clone();
+        sample_update.raw_content.push_str("\n补充一条更新后的梦境细节。");
+        let t4 = std::time::Instant::now();
+        upsert_dream(&db, sample_update, false).unwrap();
+        let upsert_ms = t4.elapsed().as_secs_f64() * 1000.0;
+
+        let t5 = std::time::Instant::now();
+        let cold_layout = get_atlas_layout(&db).unwrap();
+        let layout_cold_ms = t5.elapsed().as_secs_f64() * 1000.0;
+        assert!(cold_layout.len() >= 1010);
+
+        let t6 = std::time::Instant::now();
+        let warm_layout = get_atlas_layout(&db).unwrap();
+        let layout_warm_ms = t6.elapsed().as_secs_f64() * 1000.0;
+        assert_eq!(warm_layout.len(), cold_layout.len());
+
+        println!(
+            "[phase1_scaling_bench_1000_dreams] total_dreams={} | load_all_dreams={:.2}ms | search_fts={:.2}ms | search_single_char={:.2}ms | similar_hybrid={:.2}ms | upsert_dream={:.2}ms | atlas_cold={:.2}ms | atlas_warm={:.2}ms",
+            all.len(),
+            load_ms,
+            search_fts_ms,
+            search_single_ms,
+            similar_ms,
+            upsert_ms,
+            layout_cold_ms,
+            layout_warm_ms
+        );
+
+        assert!(search_fts_ms < 250.0, "search_fts too slow: {search_fts_ms:.2}ms");
+        assert!(similar_ms < 250.0, "find_similar_dreams_hybrid too slow: {similar_ms:.2}ms");
+        assert!(layout_warm_ms < 100.0, "warm get_atlas_layout too slow: {layout_warm_ms:.2}ms");
+    }
 }

@@ -1,20 +1,26 @@
-﻿use super::AppState;
+﻿use super::{run_blocking_ipc, AppState};
 use crate::error::{envelope_from_result, IpcEnvelope};
 use crate::models::*;
 use crate::services::{audio_service, epub_service, media_service};
+use std::sync::Arc;
 use tauri::State;
 
 #[tauri::command]
-pub fn cmd_audio_save_wav(
+pub async fn cmd_audio_save_wav(
     state: State<'_, AppState>,
     base64_wav: String,
-) -> IpcEnvelope<String> {
-    envelope_from_result(audio_service::save_audio_wav(&state.db, &base64_wav))
+) -> Result<IpcEnvelope<String>, ()> {
+    let db = Arc::clone(&state.db);
+    run_blocking_ipc(move || audio_service::save_audio_wav(&db, &base64_wav)).await
 }
 
 #[tauri::command]
-pub fn cmd_audio_read_wav(state: State<'_, AppState>, rel_path: String) -> IpcEnvelope<String> {
-    envelope_from_result(audio_service::read_audio_wav_base64(&state.db, &rel_path))
+pub async fn cmd_audio_read_wav(
+    state: State<'_, AppState>,
+    rel_path: String,
+) -> Result<IpcEnvelope<String>, ()> {
+    let db = Arc::clone(&state.db);
+    run_blocking_ipc(move || audio_service::read_audio_wav_base64(&db, &rel_path)).await
 }
 
 #[tauri::command]
@@ -41,12 +47,12 @@ pub fn cmd_whisper_config_save(
 }
 
 #[tauri::command]
-
-pub fn cmd_media_list(
+pub async fn cmd_media_list(
     state: State<'_, AppState>,
     dream_id: String,
-) -> IpcEnvelope<Vec<DreamMediaDto>> {
-    envelope_from_result(media_service::list_dream_media(&state.db, &dream_id))
+) -> Result<IpcEnvelope<Vec<DreamMediaDto>>, ()> {
+    let db = Arc::clone(&state.db);
+    run_blocking_ipc(move || media_service::list_dream_media(&db, &dream_id)).await
 }
 
 #[tauri::command]
@@ -72,11 +78,12 @@ pub async fn cmd_media_generate(
 }
 
 #[tauri::command]
-pub fn cmd_media_read_data_url(
+pub async fn cmd_media_read_data_url(
     state: State<'_, AppState>,
     rel_path: String,
-) -> IpcEnvelope<String> {
-    envelope_from_result(media_service::read_media_data_url(&state.db, &rel_path))
+) -> Result<IpcEnvelope<String>, ()> {
+    let db = Arc::clone(&state.db);
+    run_blocking_ipc(move || media_service::read_media_data_url(&db, &rel_path)).await
 }
 
 #[tauri::command]
@@ -115,28 +122,26 @@ pub fn cmd_series_bible_delete(
 }
 
 #[tauri::command]
-pub fn cmd_series_export_epub(
+pub async fn cmd_series_export_epub(
     state: State<'_, AppState>,
     series_id: String,
     file_path: String,
-) -> IpcEnvelope<usize> {
-    envelope_from_result(epub_service::export_series_epub_to_file(
-        &state.db,
-        &series_id,
-        &file_path,
-    ))
+) -> Result<IpcEnvelope<usize>, ()> {
+    let db = Arc::clone(&state.db);
+    run_blocking_ipc(move || epub_service::export_series_epub_to_file(&db, &series_id, &file_path))
+        .await
 }
 
 #[tauri::command]
-pub fn cmd_series_export_book_html(
+pub async fn cmd_series_export_book_html(
     state: State<'_, AppState>,
     series_id: String,
     file_path: String,
-) -> IpcEnvelope<usize> {
-    envelope_from_result(epub_service::export_series_book_html_to_file(
-        &state.db,
-        &series_id,
-        &file_path,
-    ))
+) -> Result<IpcEnvelope<usize>, ()> {
+    let db = Arc::clone(&state.db);
+    run_blocking_ipc(move || {
+        epub_service::export_series_book_html_to_file(&db, &series_id, &file_path)
+    })
+    .await
 }
 

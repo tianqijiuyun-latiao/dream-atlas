@@ -85,40 +85,40 @@ where
         .await
         {
             if !sem_hits.is_empty() {
-                let mut newly_added_ids = Vec::new();
-                if let Ok(vault_snapshot) = vault_service::load_vault_state(db) {
+                let sem_ids: Vec<String> = sem_hits
+                    .iter()
+                    .map(|(did, _)| did.clone())
+                    .filter(|did| !ctx.cited_dream_ids.contains(did))
+                    .collect();
+                if let Ok(sem_dreams) =
+                    db.with_read_conn(|conn| vault_service::load_dreams_by_ids(conn, &sem_ids))
+                {
                     let mut extra_block = String::from("\n5. 向量语义补充召回梦境：\n");
                     let mut appended = 0usize;
-                    for (did, _) in &sem_hits {
-                        if ctx.cited_dream_ids.contains(did) {
+                    for d in &sem_dreams {
+                        if !dream_has_body(d) {
                             continue;
                         }
-                        if let Some(d) = vault_snapshot.dreams.iter().find(|x| x.id == *did) {
-                            if !dream_has_body(d) {
-                                continue;
-                            }
-                            ctx.cited_dream_ids.push(did.clone());
-                            newly_added_ids.push(did.clone());
-                            let title = if d.title.trim().is_empty() {
-                                "未命名梦境".to_string()
-                            } else {
-                                d.title.clone()
-                            };
-                            let date_str = if d.date_type == "exact" {
-                                d.dream_date.as_deref().unwrap_or("")
-                            } else {
-                                &d.fuzzy_era
-                            };
-                            extra_block.push_str(&format!(
-                                "- [梦境ID: {}] 《{}》 ({}, 清醒度 {}/5)\n  内容: {}\n",
-                                d.id,
-                                title,
-                                date_str,
-                                d.lucidity_score,
-                                d.raw_content.chars().take(240).collect::<String>()
-                            ));
-                            appended += 1;
-                        }
+                        ctx.cited_dream_ids.push(d.id.clone());
+                        let title = if d.title.trim().is_empty() {
+                            "未命名梦境".to_string()
+                        } else {
+                            d.title.clone()
+                        };
+                        let date_str = if d.date_type == "exact" {
+                            d.dream_date.as_deref().unwrap_or("")
+                        } else {
+                            &d.fuzzy_era
+                        };
+                        extra_block.push_str(&format!(
+                            "- [梦境ID: {}] 《{}》 ({}, 清醒度 {}/5)\n  内容: {}\n",
+                            d.id,
+                            title,
+                            date_str,
+                            d.lucidity_score,
+                            d.raw_content.chars().take(240).collect::<String>()
+                        ));
+                        appended += 1;
                     }
                     if appended > 0 {
                         ctx.prompt_context.push_str(&extra_block);
@@ -127,9 +127,8 @@ where
                 ctx.tool_trace.push(AgentToolTraceDto {
                     tool: "semantic_vector_recall".into(),
                     summary: format!(
-                        "向量余弦语义召回 {} 场梦（新补充 {} 条跨词关联梦境）",
-                        sem_hits.len(),
-                        newly_added_ids.len()
+                        "向量余弦语义召回 {} 场梦（新补充跨词关联梦境）",
+                        sem_hits.len()
                     ),
                     hit_count: sem_hits.len(),
                 });

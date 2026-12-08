@@ -1,4 +1,4 @@
-﻿use super::AppState;
+﻿use super::{run_blocking_ipc, AppState};
 use crate::error::{envelope_from_result, AppError, AppResult, IpcEnvelope};
 use crate::models::*;
 use crate::services::{backup_sync_service, security, updater_service, vault_service};
@@ -7,16 +7,21 @@ use std::sync::Arc;
 use tauri::{AppHandle, State};
 
 #[tauri::command]
-pub fn cmd_security_set_pin(
+pub async fn cmd_security_set_pin(
     state: State<'_, AppState>,
     pin: Option<String>,
-) -> IpcEnvelope<bool> {
-    envelope_from_result(security::set_pin_lock(&state.db, pin.as_deref()))
+) -> Result<IpcEnvelope<bool>, ()> {
+    let db = Arc::clone(&state.db);
+    run_blocking_ipc(move || security::set_pin_lock(&db, pin.as_deref())).await
 }
 
 #[tauri::command]
-pub fn cmd_security_verify_pin(state: State<'_, AppState>, pin: String) -> IpcEnvelope<bool> {
-    envelope_from_result(security::verify_pin_lock(&state.db, &pin))
+pub async fn cmd_security_verify_pin(
+    state: State<'_, AppState>,
+    pin: String,
+) -> Result<IpcEnvelope<bool>, ()> {
+    let db = Arc::clone(&state.db);
+    run_blocking_ipc(move || security::verify_pin_lock(&db, &pin)).await
 }
 
 #[tauri::command]

@@ -13,7 +13,22 @@ pub fn compute_force_layout(
     existing: &HashMap<String, AtlasNodePosDto>,
     force_reset: bool,
 ) -> Vec<AtlasNodePosDto> {
-    let mut keys: Vec<String> = Vec::with_capacity(dreams.len() + entities.len());
+    let dream_links: Vec<(String, Vec<String>)> = dreams
+        .iter()
+        .map(|d| (d.id.clone(), d.confirmed_entity_ids.clone()))
+        .collect();
+    let entity_ids: Vec<String> = entities.iter().map(|e| e.id.clone()).collect();
+    compute_force_layout_light(&dream_links, &entity_ids, existing, force_reset)
+}
+
+/// 轻量图谱力导向布局求解器：仅依赖节点 ID 与边关系，避免加载正文与衍生 JSON。
+pub fn compute_force_layout_light(
+    dream_links: &[(String, Vec<String>)],
+    entity_ids: &[String],
+    existing: &HashMap<String, AtlasNodePosDto>,
+    force_reset: bool,
+) -> Vec<AtlasNodePosDto> {
+    let mut keys: Vec<String> = Vec::with_capacity(dream_links.len() + entity_ids.len());
     let mut idx_map: HashMap<String, usize> = HashMap::new();
     let mut x = Vec::new();
     let mut y = Vec::new();
@@ -22,13 +37,13 @@ pub fn compute_force_layout(
     let cx = CANVAS_WIDTH / 2.0;
     let cy = CANVAS_HEIGHT / 2.0;
 
-    for (i, d) in dreams.iter().enumerate() {
-        let key = format!("drm:{}", d.id);
+    for (i, (did, _)) in dream_links.iter().enumerate() {
+        let key = format!("drm:{did}");
         let pos = existing.get(&key);
         let (px, py, is_pin) = if let Some(p) = pos.filter(|p| !force_reset || p.pinned) {
             (p.x, p.y, p.pinned)
         } else {
-            let ang = (i as f64 / dreams.len().max(1) as f64) * 2.0 * PI - PI / 2.0;
+            let ang = (i as f64 / dream_links.len().max(1) as f64) * 2.0 * PI - PI / 2.0;
             (cx + ang.cos() * 210.0, cy + ang.sin() * 175.0, false)
         };
         idx_map.insert(key.clone(), keys.len());
@@ -38,13 +53,13 @@ pub fn compute_force_layout(
         pinned.push(is_pin);
     }
 
-    for (i, e) in entities.iter().enumerate() {
-        let key = format!("ent:{}", e.id);
+    for (i, eid) in entity_ids.iter().enumerate() {
+        let key = format!("ent:{eid}");
         let pos = existing.get(&key);
         let (px, py, is_pin) = if let Some(p) = pos.filter(|p| !force_reset || p.pinned) {
             (p.x, p.y, p.pinned)
         } else {
-            let ang = (i as f64 / entities.len().max(1) as f64) * 2.0 * PI + 0.35;
+            let ang = (i as f64 / entity_ids.len().max(1) as f64) * 2.0 * PI + 0.35;
             let r = 85.0 + ((i % 4) as f64) * 34.0;
             (cx + ang.cos() * r, cy + ang.sin() * r, false)
         };
@@ -61,9 +76,9 @@ pub fn compute_force_layout(
     }
 
     let mut edges: Vec<(usize, usize)> = Vec::new();
-    for d in dreams {
-        if let Some(&u) = idx_map.get(&format!("drm:{}", d.id)) {
-            for eid in &d.confirmed_entity_ids {
+    for (did, eids) in dream_links {
+        if let Some(&u) = idx_map.get(&format!("drm:{did}")) {
+            for eid in eids {
                 if let Some(&v) = idx_map.get(&format!("ent:{eid}")) {
                     edges.push((u, v));
                 }

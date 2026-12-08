@@ -1,4 +1,4 @@
-﻿use super::{AgentStreamChunkEvent, AppState};
+﻿use super::{run_blocking_ipc, AgentStreamChunkEvent, AppState};
 use crate::error::{envelope_from_result, IpcEnvelope};
 use crate::models::*;
 use crate::services::agent_service;
@@ -7,8 +7,11 @@ use std::sync::Arc;
 use tauri::{AppHandle, Emitter, State};
 
 #[tauri::command]
-pub fn cmd_agent_list_sessions(state: State<'_, AppState>) -> IpcEnvelope<Vec<AgentSessionDto>> {
-    envelope_from_result(agent_service::list_sessions(&state.db))
+pub async fn cmd_agent_list_sessions(
+    state: State<'_, AppState>,
+) -> Result<IpcEnvelope<Vec<AgentSessionDto>>, ()> {
+    let db = Arc::clone(&state.db);
+    run_blocking_ipc(move || agent_service::list_sessions(&db)).await
 }
 
 #[tauri::command]
@@ -35,11 +38,12 @@ pub fn cmd_agent_delete_session(
 }
 
 #[tauri::command]
-pub fn cmd_agent_get_messages(
+pub async fn cmd_agent_get_messages(
     state: State<'_, AppState>,
     session_id: String,
-) -> IpcEnvelope<Vec<AgentMessageDto>> {
-    envelope_from_result(agent_service::get_session_messages(&state.db, &session_id))
+) -> Result<IpcEnvelope<Vec<AgentMessageDto>>, ()> {
+    let db = Arc::clone(&state.db);
+    run_blocking_ipc(move || agent_service::get_session_messages(&db, &session_id)).await
 }
 
 #[tauri::command]
@@ -103,8 +107,11 @@ pub fn cmd_agent_cancel_stream(state: State<'_, AppState>, stream_id: String) ->
 }
 
 #[tauri::command]
-pub fn cmd_agent_list_skills(state: State<'_, AppState>) -> IpcEnvelope<Vec<AgentSkillDto>> {
-    envelope_from_result(agent_service::list_skills(&state.db))
+pub async fn cmd_agent_list_skills(
+    state: State<'_, AppState>,
+) -> Result<IpcEnvelope<Vec<AgentSkillDto>>, ()> {
+    let db = Arc::clone(&state.db);
+    run_blocking_ipc(move || agent_service::list_skills(&db)).await
 }
 
 #[tauri::command]

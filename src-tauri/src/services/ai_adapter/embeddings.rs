@@ -1,4 +1,4 @@
-﻿use super::chat::{build_http_client, is_html_response, normalize_openai_endpoint_urls};
+﻿use super::chat::{is_html_response, normalize_openai_endpoint_urls, shared_http_client};
 use super::providers::{
     get_active_provider, get_provider_by_id, probe_provider_models,
     resolve_active_provider_for_runtime,
@@ -59,7 +59,7 @@ pub async fn embed_text_with_provider(
     if clean.is_empty() {
         return Err(AppError::Validation("向量化文本不能为空".into()));
     }
-    let client = build_http_client(20)?;
+    let client = shared_http_client()?;
     match provider.protocol.as_str() {
         "ollama" => {
             let embed_model = if provider.embed_model.trim().is_empty() {
@@ -70,6 +70,7 @@ pub async fn embed_text_with_provider(
             let url = format!("{}/api/embeddings", provider.base_url.trim_end_matches('/'));
             let resp = client
                 .post(&url)
+                .timeout(std::time::Duration::from_secs(20))
                 .json(&json!({ "model": embed_model, "prompt": clean }))
                 .send()
                 .await
@@ -104,6 +105,7 @@ pub async fn embed_text_with_provider(
             for url in urls {
                 let resp = match client
                     .post(&url)
+                    .timeout(std::time::Duration::from_secs(20))
                     .bearer_auth(&api_key)
                     .json(&json!({ "model": embed_model, "input": clean }))
                     .send()
@@ -366,7 +368,7 @@ pub async fn probe_embedding_capabilities(db: &Database) -> AppResult<EmbedProbe
 }
 
 pub fn get_vector_status(db: &Database) -> AppResult<VectorIndexStatusDto> {
-    db.with_conn(|conn| {
+    db.with_read_conn(|conn| {
         let total_dreams: usize = conn.query_row("SELECT COUNT(*) FROM dreams", [], |r| r.get::<_, i64>(0))? as usize;
         let indexed_count: usize =
             conn.query_row("SELECT COUNT(*) FROM dream_vectors", [], |r| r.get::<_, i64>(0))? as usize;
@@ -413,8 +415,8 @@ pub fn search_semantic_dream_ids_by_vec(
     exclude_dream_id: Option<&str>,
     limit: usize,
 ) -> AppResult<Vec<(String, f64)>> {
-    let rows: Vec<(String, Vec<u8>)> = db.with_conn(|conn| {
-        let mut stmt = conn.prepare("SELECT dream_id, vector_blob FROM dream_vectors")?;
+    let rows: Vec<(String, Vec<u8>)> = db.with_read_conn(|conn| {
+        let mut stmt = conn.prepare_cached("SELECT dream_id, vector_blob FROM dream_vectors")?;
         let collected = stmt
             .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?)))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -462,26 +464,70 @@ pub fn find_similar_dreams_hybrid(
     dream_id: &str,
     limit: usize,
 ) -> AppResult<Vec<SimilarDreamDto>> {
-    let vault = vault_service::load_vault_state(db)?;
-    let Some(target) = vault.dreams.iter().find(|d| d.id == dream_id) else {
+    let (target_type_opt, target_vec, shared_by_dream, cand_types) = db.with_read_conn(|conn| {
+        let target_type_opt: Option<String> = conn
+            .query_row(
+                "SELECT dream_type FROM dreams WHERE id = ?1",
+                params![dream_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(ref target_type) = target_type_opt else {
+            return Ok((None, None, HashMap::new(), HashMap::new()));
+        };
+
+        let target_vec: Option<Vec<f32>> = conn
+            .query_row(
+                "SELECT vector_blob FROM dream_vectors WHERE dream_id = ?1",
+                params![dream_id],
+                |r| r.get::<_, Vec<u8>>(0),
+            )
+            .optional()?
+            .map(|b| le_bytes_to_floats(&b));
+
+        let mut shared_by_dream: HashMap<String, Vec<String>> = HashMap::new();
+        {
+            let mut stmt = conn.prepare_cached(
+                "SELECT b.dream_id, e.name
+                 FROM dream_entity_links a
+                 JOIN dream_entity_links b ON a.entity_id = b.entity_id
+                 JOIN entities e ON e.id = a.entity_id
+                 WHERE a.dream_id = ?1
+                   AND a.status = 'confirmed'
+                   AND b.status = 'confirmed'
+                   AND b.dream_id != ?1",
+            )?;
+            let rows = stmt.query_map(params![dream_id], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })?;
+            for (cand_id, ent_name) in rows.flatten() {
+                let list = shared_by_dream.entry(cand_id).or_default();
+                if !list.contains(&ent_name) {
+                    list.push(ent_name);
+                }
+            }
+        }
+
+        let mut cand_types: HashMap<String, String> = HashMap::new();
+        {
+            let mut stmt = conn.prepare_cached(
+                "SELECT id, dream_type FROM dreams WHERE id != ?1",
+            )?;
+            let rows = stmt.query_map(params![dream_id], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })?;
+            for (cid, dtype) in rows.flatten() {
+                cand_types.insert(cid, dtype);
+            }
+        }
+
+        let _ = target_type;
+        Ok((target_type_opt, target_vec, shared_by_dream, cand_types))
+    })?;
+
+    let Some(target_type) = target_type_opt else {
         return Ok(Vec::new());
     };
-    let ent_map: HashMap<String, String> = vault
-        .entities
-        .iter()
-        .map(|e| (e.id.clone(), e.name.clone()))
-        .collect();
-
-    let target_vec: Option<Vec<f32>> = db.with_conn(|conn| {
-        conn.query_row(
-            "SELECT vector_blob FROM dream_vectors WHERE dream_id = ?1",
-            params![dream_id],
-            |r| r.get::<_, Vec<u8>>(0),
-        )
-        .optional()
-        .map(|opt| opt.map(|b| le_bytes_to_floats(&b)))
-        .map_err(AppError::from)
-    })?;
 
     let vec_scores: HashMap<String, f64> = if let Some(ref qv) = target_vec {
         search_semantic_dream_ids_by_vec(db, qv, Some(dream_id), limit.saturating_mul(2))?
@@ -491,23 +537,23 @@ pub fn find_similar_dreams_hybrid(
         HashMap::new()
     };
 
-    let target_ents: HashSet<&String> = target.confirmed_entity_ids.iter().collect();
-    let mut results: Vec<SimilarDreamDto> = Vec::new();
-
-    for cand in &vault.dreams {
-        if cand.id == dream_id {
-            continue;
+    let mut cand_ids: HashSet<&String> = HashSet::new();
+    for id in shared_by_dream.keys() {
+        cand_ids.insert(id);
+    }
+    for id in vec_scores.keys() {
+        if cand_types.contains_key(id) {
+            cand_ids.insert(id);
         }
-        let shared_names: Vec<String> = cand
-            .confirmed_entity_ids
-            .iter()
-            .filter(|id| target_ents.contains(id))
-            .filter_map(|id| ent_map.get(id).cloned())
-            .collect();
+    }
 
-        let same_type = if cand.dream_type == target.dream_type { 12.0 } else { 0.0 };
+    let mut results: Vec<SimilarDreamDto> = Vec::new();
+    for cid in cand_ids {
+        let shared_names = shared_by_dream.get(cid).cloned().unwrap_or_default();
+        let cand_type = cand_types.get(cid).map(|s| s.as_str()).unwrap_or("");
+        let same_type = if cand_type == target_type { 12.0 } else { 0.0 };
         let overlap_score = (shared_names.len() as f64) * 26.0 + same_type;
-        let sem_sim = vec_scores.get(&cand.id).copied().unwrap_or(0.0);
+        let sem_sim = vec_scores.get(cid).copied().unwrap_or(0.0);
         let sem_pct = sem_sim * 100.0;
 
         let (final_score, kind) = if sem_pct > 0.0 && !shared_names.is_empty() {
@@ -522,7 +568,7 @@ pub fn find_similar_dreams_hybrid(
 
         if final_score >= 25 {
             results.push(SimilarDreamDto {
-                dream_id: cand.id.clone(),
+                dream_id: cid.clone(),
                 score: final_score.clamp(25, 99),
                 match_kind: kind.into(),
                 shared_names,

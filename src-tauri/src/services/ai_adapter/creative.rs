@@ -14,18 +14,24 @@ pub async fn generate_story_branch(
     input: StoryBranchInput,
 ) -> AppResult<StoryBranchResultDto> {
     let provider = resolve_active_provider_for_runtime(db)?;
-    let vault = vault_service::load_vault_state(db)?;
-    let dream = vault
-        .dreams
-        .iter()
-        .find(|d| d.id == input.dream_id)
+    let dream = vault_service::load_dream_by_id_pub(db, &input.dream_id)?
         .ok_or_else(|| AppError::Validation("未找到指定梦境".into()))?;
-    let series_note = dream
-        .series_id
-        .as_deref()
-        .and_then(|sid| vault.series.iter().find(|s| s.id == sid))
-        .map(|s| format!("《{}》({})", s.name, s.world_setting))
-        .unwrap_or_else(|| "独立梦境".into());
+    let series_note = if let Some(ref sid) = dream.series_id {
+        db.with_read_conn(|conn| {
+            use rusqlite::OptionalExtension;
+            Ok(conn
+                .query_row(
+                    "SELECT name, world_setting FROM dream_series WHERE id = ?1",
+                    rusqlite::params![sid],
+                    |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+                )
+                .optional()?
+                .map(|(n, w)| format!("《{n}》({w})")))
+        })?
+        .unwrap_or_else(|| "独立梦境".into())
+    } else {
+        "独立梦境".into()
+    };
 
     let sys = "你是 Dream Atlas「如果当时没醒来」交互式梦境剧场编剧。根据原梦境画面、感官与连续剧集世界观，续写一段极具画面感的下一幕，并给出 3 个不同自由意志走向的短选项（每个选项 10~20 字）。请只返回严格 JSON：{\"beat\":\"下一幕正文(120~200字)\",\"choices\":[\"选项1\",\"选项2\",\"选项3\"],\"isEnding\":false}";
 
@@ -161,21 +167,17 @@ fn build_offline_storyboard(dream: &DreamRecordDto) -> StoryboardResultDto {
 }
 
 pub async fn generate_storyboard(db: &Database, dream_id: &str) -> AppResult<StoryboardResultDto> {
-    let vault = vault_service::load_vault_state(db)?;
-    let dream = vault
-        .dreams
-        .iter()
-        .find(|d| d.id == dream_id)
+    let dream = vault_service::load_dream_by_id_pub(db, dream_id)?
         .ok_or_else(|| AppError::Validation("未找到指定梦境".into()))?;
 
     let Ok(provider) = resolve_active_provider_for_runtime(db) else {
-        return Ok(build_offline_storyboard(dream));
+        return Ok(build_offline_storyboard(&dream));
     };
 
     let sys = "你是影视与漫画分镜师，请把梦境拆解为 4~5 格电影感分镜。只输出严格 JSON 数组：[{\"panelNo\":1,\"shot\":\"远景/特写\",\"visualPrompt\":\"画面视觉描述\",\"narration\":\"旁白或短台词\",\"mood\":\"色彩与情绪\"}]";
     let prompt = format!("标题：{}\n正文：{}", dream.title, dream.raw_content);
     let Ok(raw) = call_provider_messages(&provider, sys, &[("user".into(), prompt)]).await else {
-        return Ok(build_offline_storyboard(dream));
+        return Ok(build_offline_storyboard(&dream));
     };
 
     let cleaned = raw
@@ -218,6 +220,6 @@ pub async fn generate_storyboard(db: &Database, dream_id: &str) -> AppResult<Sto
         }
     }
 
-    Ok(build_offline_storyboard(dream))
+    Ok(build_offline_storyboard(&dream))
 }
 

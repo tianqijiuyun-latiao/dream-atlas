@@ -1,4 +1,4 @@
-﻿use super::AppState;
+﻿use super::{run_blocking_ipc, AppState};
 use crate::error::{envelope_from_result, IpcEnvelope};
 use crate::models::*;
 use crate::services::{ai_adapter, vault_service};
@@ -7,47 +7,49 @@ use std::sync::Arc;
 use tauri::{AppHandle, State};
 
 #[tauri::command]
-pub fn cmd_vault_bootstrap(state: State<'_, AppState>) -> IpcEnvelope<VaultStateDto> {
-    envelope_from_result(vault_service::load_vault_state(&state.db))
+pub async fn cmd_vault_bootstrap(state: State<'_, AppState>) -> Result<IpcEnvelope<VaultStateDto>, ()> {
+    let db = Arc::clone(&state.db);
+    run_blocking_ipc(move || vault_service::load_vault_state(&db)).await
 }
 
 #[tauri::command]
-pub fn cmd_vault_status(state: State<'_, AppState>) -> IpcEnvelope<VaultStatusDto> {
-    envelope_from_result(vault_service::get_vault_status(
-        &state.db,
-        state.watcher.is_watching(),
-    ))
+pub async fn cmd_vault_status(state: State<'_, AppState>) -> Result<IpcEnvelope<VaultStatusDto>, ()> {
+    let db = Arc::clone(&state.db);
+    let is_watching = state.watcher.is_watching();
+    run_blocking_ipc(move || vault_service::get_vault_status(&db, is_watching)).await
 }
 
 #[tauri::command]
-pub fn cmd_vault_reset_demo(state: State<'_, AppState>) -> IpcEnvelope<VaultStateDto> {
-    envelope_from_result(vault_service::reset_demo_data(&state.db))
+pub async fn cmd_vault_reset_demo(state: State<'_, AppState>) -> Result<IpcEnvelope<VaultStateDto>, ()> {
+    let db = Arc::clone(&state.db);
+    run_blocking_ipc(move || vault_service::reset_demo_data(&db)).await
 }
 
 #[tauri::command]
-pub fn cmd_vault_backup_snapshot(
+pub async fn cmd_vault_backup_snapshot(
     state: State<'_, AppState>,
     custom_dir: Option<String>,
-) -> IpcEnvelope<BackupResultDto> {
-    let dir_path = custom_dir
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(std::path::Path::new);
-    envelope_from_result(state.db.backup_wal_snapshot(dir_path))
+) -> Result<IpcEnvelope<BackupResultDto>, ()> {
+    let db = Arc::clone(&state.db);
+    run_blocking_ipc(move || {
+        let dir_path = custom_dir
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(std::path::Path::new);
+        db.backup_wal_snapshot(dir_path)
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn cmd_vault_export_to_file(
+pub async fn cmd_vault_export_to_file(
     state: State<'_, AppState>,
     file_path: String,
     mode: String,
-) -> IpcEnvelope<usize> {
-    envelope_from_result(vault_service::export_vault_to_file(
-        &state.db,
-        &file_path,
-        &mode,
-    ))
+) -> Result<IpcEnvelope<usize>, ()> {
+    let db = Arc::clone(&state.db);
+    run_blocking_ipc(move || vault_service::export_vault_to_file(&db, &file_path, &mode)).await
 }
 
 #[tauri::command]
@@ -87,25 +89,31 @@ pub fn cmd_streak_mark_celebrated(
 }
 
 #[tauri::command]
-pub fn cmd_dream_upsert(
+pub async fn cmd_dream_upsert(
     state: State<'_, AppState>,
     dream: DreamRecordDto,
     sync_inline: bool,
-) -> IpcEnvelope<(DreamRecordDto, Vec<EntityDto>)> {
-    envelope_from_result(vault_service::upsert_dream(&state.db, dream, sync_inline))
+) -> Result<IpcEnvelope<(DreamRecordDto, Vec<EntityDto>)>, ()> {
+    let db = Arc::clone(&state.db);
+    run_blocking_ipc(move || vault_service::upsert_dream(&db, dream, sync_inline)).await
 }
 
 #[tauri::command]
-pub fn cmd_dream_delete(state: State<'_, AppState>, dream_id: String) -> IpcEnvelope<()> {
-    envelope_from_result(vault_service::delete_dream(&state.db, &dream_id))
+pub async fn cmd_dream_delete(
+    state: State<'_, AppState>,
+    dream_id: String,
+) -> Result<IpcEnvelope<()>, ()> {
+    let db = Arc::clone(&state.db);
+    run_blocking_ipc(move || vault_service::delete_dream(&db, &dream_id)).await
 }
 
 #[tauri::command]
-pub fn cmd_dream_search(
+pub async fn cmd_dream_search(
     state: State<'_, AppState>,
     query: String,
-) -> IpcEnvelope<SearchResultDto> {
-    envelope_from_result(vault_service::search_vault(&state.db, &query))
+) -> Result<IpcEnvelope<SearchResultDto>, ()> {
+    let db = Arc::clone(&state.db);
+    run_blocking_ipc(move || vault_service::search_vault(&db, &query)).await
 }
 
 #[tauri::command]
@@ -191,19 +199,21 @@ pub fn cmd_desensitize_preview(
 }
 
 #[tauri::command]
-pub fn cmd_import_batch_paste(
+pub async fn cmd_import_batch_paste(
     state: State<'_, AppState>,
     raw_text: String,
-) -> IpcEnvelope<ImportSummaryDto> {
-    envelope_from_result(vault_service::import_batch_paste(&state.db, &raw_text))
+) -> Result<IpcEnvelope<ImportSummaryDto>, ()> {
+    let db = Arc::clone(&state.db);
+    run_blocking_ipc(move || vault_service::import_batch_paste(&db, &raw_text)).await
 }
 
 #[tauri::command]
-pub fn cmd_import_files(
+pub async fn cmd_import_files(
     state: State<'_, AppState>,
     paths: Vec<String>,
-) -> IpcEnvelope<ImportSummaryDto> {
-    envelope_from_result(vault_service::import_files(&state.db, &paths))
+) -> Result<IpcEnvelope<ImportSummaryDto>, ()> {
+    let db = Arc::clone(&state.db);
+    run_blocking_ipc(move || vault_service::import_files(&db, &paths)).await
 }
 
 #[tauri::command]
@@ -216,11 +226,13 @@ pub fn cmd_inbox_set_watch_dir(
 }
 
 #[tauri::command]
-pub fn cmd_inbox_scan_now(
+pub async fn cmd_inbox_scan_now(
     app: AppHandle,
     state: State<'_, AppState>,
-) -> IpcEnvelope<ImportSummaryDto> {
-    envelope_from_result(state.watcher.scan_now(&app, &state.db))
+) -> Result<IpcEnvelope<ImportSummaryDto>, ()> {
+    let db = Arc::clone(&state.db);
+    let watcher = Arc::clone(&state.watcher);
+    run_blocking_ipc(move || watcher.scan_now(&app, &db)).await
 }
 
 #[tauri::command]
@@ -250,27 +262,30 @@ pub fn cmd_square_comment(
 }
 
 #[tauri::command]
-pub fn cmd_atlas_get_layout(state: State<'_, AppState>) -> IpcEnvelope<Vec<AtlasNodePosDto>> {
-    envelope_from_result(vault_service::get_atlas_layout(&state.db))
+pub async fn cmd_atlas_get_layout(
+    state: State<'_, AppState>,
+) -> Result<IpcEnvelope<Vec<AtlasNodePosDto>>, ()> {
+    let db = Arc::clone(&state.db);
+    run_blocking_ipc(move || vault_service::get_atlas_layout(&db)).await
 }
 
 #[tauri::command]
-pub fn cmd_atlas_save_positions(
+pub async fn cmd_atlas_save_positions(
     state: State<'_, AppState>,
     positions: Vec<AtlasNodePosDto>,
-) -> IpcEnvelope<()> {
-    envelope_from_result(vault_service::save_atlas_positions(&state.db, &positions))
+) -> Result<IpcEnvelope<()>, ()> {
+    let db = Arc::clone(&state.db);
+    run_blocking_ipc(move || vault_service::save_atlas_positions(&db, &positions)).await
 }
 
 #[tauri::command]
-pub fn cmd_atlas_recompute_layout(
+pub async fn cmd_atlas_recompute_layout(
     state: State<'_, AppState>,
     clear_pins: Option<bool>,
-) -> IpcEnvelope<Vec<AtlasNodePosDto>> {
-    envelope_from_result(vault_service::recompute_atlas_layout(
-        &state.db,
-        clear_pins.unwrap_or(false),
-    ))
+) -> Result<IpcEnvelope<Vec<AtlasNodePosDto>>, ()> {
+    let db = Arc::clone(&state.db);
+    let clear = clear_pins.unwrap_or(false);
+    run_blocking_ipc(move || vault_service::recompute_atlas_layout(&db, clear)).await
 }
 
 #[tauri::command]
@@ -296,12 +311,13 @@ pub fn cmd_entity_update(
 }
 
 #[tauri::command]
-pub fn cmd_entity_merge(
+pub async fn cmd_entity_merge(
     state: State<'_, AppState>,
     source_id: String,
     target_id: String,
-) -> IpcEnvelope<VaultStateDto> {
-    envelope_from_result(vault_service::merge_entities(&state.db, &source_id, &target_id))
+) -> Result<IpcEnvelope<VaultStateDto>, ()> {
+    let db = Arc::clone(&state.db);
+    run_blocking_ipc(move || vault_service::merge_entities(&db, &source_id, &target_id)).await
 }
 
 #[tauri::command]
@@ -328,25 +344,28 @@ pub fn cmd_dream_relation_delete(
 }
 
 #[tauri::command]
-
-pub fn cmd_dream_similar(
+pub async fn cmd_dream_similar(
     state: State<'_, AppState>,
     dream_id: String,
-) -> IpcEnvelope<Vec<SimilarDreamDto>> {
-    envelope_from_result(ai_adapter::find_similar_dreams_hybrid(&state.db, &dream_id, 5))
+) -> Result<IpcEnvelope<Vec<SimilarDreamDto>>, ()> {
+    let db = Arc::clone(&state.db);
+    run_blocking_ipc(move || ai_adapter::find_similar_dreams_hybrid(&db, &dream_id, 5)).await
 }
 
 #[tauri::command]
-
-pub fn cmd_vault_list_backups(state: State<'_, AppState>) -> IpcEnvelope<Vec<BackupSnapshotInfoDto>> {
-    envelope_from_result(state.db.list_backups())
+pub async fn cmd_vault_list_backups(
+    state: State<'_, AppState>,
+) -> Result<IpcEnvelope<Vec<BackupSnapshotInfoDto>>, ()> {
+    let db = Arc::clone(&state.db);
+    run_blocking_ipc(move || db.list_backups()).await
 }
 
 #[tauri::command]
-pub fn cmd_vault_restore_backup(
+pub async fn cmd_vault_restore_backup(
     state: State<'_, AppState>,
     snapshot_path: String,
-) -> IpcEnvelope<String> {
-    envelope_from_result(state.db.restore_from_snapshot(Path::new(snapshot_path.trim())))
+) -> Result<IpcEnvelope<String>, ()> {
+    let db = Arc::clone(&state.db);
+    run_blocking_ipc(move || db.restore_from_snapshot(Path::new(snapshot_path.trim()))).await
 }
 

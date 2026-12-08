@@ -146,7 +146,7 @@ pub fn run() {
 
             // 恢复上次配置的同步目录监听
             if let Ok(Some(saved_dir)) =
-                db.with_conn(|conn| vault_service::get_setting(conn, "watch_dir"))
+                db.with_read_conn(|conn| vault_service::get_setting(conn, "watch_dir"))
             {
                 if !saved_dir.trim().is_empty() && std::path::Path::new(&saved_dir).is_dir() {
                     let _ = watcher.set_watch_dir(
@@ -165,10 +165,6 @@ pub fn run() {
                 agent_cancels: Default::default(),
                 runtime_cancels: Default::default(),
             });
-
-            // 每日首次启动自动生成并轮转保留最近 7 份 WAL 快照
-            let _ = db.rotate_auto_backup_if_due(7);
-            services::updater_service::cleanup_stale_update_artifacts();
 
             // 系统托盘图标与快捷菜单
             let show_item = MenuItem::with_id(app, "show", "打开 Dream Atlas", true, None::<&str>)?;
@@ -215,7 +211,7 @@ pub fn run() {
 
             // 读取并注册全局速记热键（默认 Alt+Shift+D）
             let saved_hotkey = db
-                .with_conn(|conn| vault_service::get_setting(conn, "zen_hotkey"))
+                .with_read_conn(|conn| vault_service::get_setting(conn, "zen_hotkey"))
                 .ok()
                 .flatten()
                 .filter(|s| !s.trim().is_empty())
@@ -224,15 +220,30 @@ pub fn run() {
                 let _ = register_zen_hotkey(app.handle(), "Alt+Shift+D");
             }
 
-            // 便携目录移动后自动校准 HKCU 开机自启路径到当前 exe
-            if db
-                .with_conn(|conn| vault_service::get_setting(conn, "desktop_autostart"))
-                .ok()
-                .flatten()
-                .is_some_and(|v| v.trim() == "1" || v.trim() == "true")
-            {
-                let _ = commands::desktop::apply_windows_autostart(true);
-            }
+            // 后台预热 jieba 分词词典，避免首次搜索或保存触发冷启动抖动
+            tauri::async_runtime::spawn(async {
+                tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                let _ = tauri::async_runtime::spawn_blocking(core::search::warmup_jieba).await;
+            });
+
+            // 延后执行每日自动 WAL 备份、残留更新清理与自启路径校准，避免阻塞首屏呈现
+            let bg_db = Arc::clone(&db);
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_secs(8)).await;
+                let _ = tauri::async_runtime::spawn_blocking(move || {
+                    let _ = bg_db.rotate_auto_backup_if_due(7);
+                    services::updater_service::cleanup_stale_update_artifacts();
+                    if bg_db
+                        .with_read_conn(|conn| vault_service::get_setting(conn, "desktop_autostart"))
+                        .ok()
+                        .flatten()
+                        .is_some_and(|v| v.trim() == "1" || v.trim() == "true")
+                    {
+                        let _ = commands::desktop::apply_windows_autostart(true);
+                    }
+                })
+                .await;
+            });
 
             Ok(())
         })
@@ -243,7 +254,7 @@ pub fn run() {
                     if !st.quitting.load(Ordering::Relaxed) {
                         let hide_to_tray = st
                             .db
-                            .with_conn(|conn| vault_service::get_setting(conn, "close_to_tray"))
+                            .with_read_conn(|conn| vault_service::get_setting(conn, "close_to_tray"))
                             .ok()
                             .flatten()
                             .is_some_and(|v| v.trim() == "1" || v.trim() == "true");

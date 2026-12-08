@@ -168,19 +168,26 @@ fn prepare_series_book(
     series_id: &str,
     embed_media: bool,
 ) -> AppResult<(String, String, Vec<BookChapter>, Vec<EmbeddedImage>)> {
-    let state = vault_service::load_vault_state(db)?;
-    let series = state
-        .series
-        .iter()
-        .find(|s| s.id == series_id)
-        .ok_or_else(|| AppError::Validation("未找到指定连续剧集".into()))?;
+    let (series, mut dreams) = db.with_read_conn(|conn| {
+        use rusqlite::OptionalExtension;
+        let s = conn
+            .query_row(
+                "SELECT id, name, world_setting FROM dream_series WHERE id = ?1",
+                params![series_id],
+                |r| {
+                    Ok(crate::models::DreamSeriesDto {
+                        id: r.get(0)?,
+                        name: r.get(1)?,
+                        world_setting: r.get(2)?,
+                    })
+                },
+            )
+            .optional()?
+            .ok_or_else(|| AppError::Validation("未找到指定连续剧集".into()))?;
+        let ds = vault_service::load_dreams_by_series(conn, series_id)?;
+        Ok((s, ds))
+    })?;
     let bible = list_series_bible_entries(db, series_id)?;
-
-    let mut dreams: Vec<_> = state
-        .dreams
-        .into_iter()
-        .filter(|d| d.series_id.as_deref() == Some(series_id))
-        .collect();
     dreams.sort_by(|a, b| a.era_order.cmp(&b.era_order));
 
     let mut chapters = Vec::new();

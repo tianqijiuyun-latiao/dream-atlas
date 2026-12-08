@@ -1,16 +1,16 @@
 ﻿use super::dreams::load_dream_by_id;
-use super::{dream_type_label, load_all_dreams, load_all_entities, sensory_label};
+use super::{dream_type_label, load_all_entities, sensory_label};
 use crate::core::desensitize::desensitize_with_diff;
-use crate::core::graph_layout::compute_force_layout;
+use crate::core::graph_layout::compute_force_layout_light;
 use crate::db::Database;
 use crate::error::{AppError, AppResult};
 use crate::models::*;
 use chrono::Utc;
-use rusqlite::params;
+use rusqlite::{params, Connection};
 use std::collections::HashMap;
 
 pub fn preview_desensitize(db: &Database, dream_id: &str) -> AppResult<DesensitizePreviewDto> {
-    db.with_conn(|conn| {
+    db.with_read_conn(|conn| {
         let dream = load_dream_by_id(conn, dream_id)?
             .ok_or_else(|| AppError::Validation("梦境不存在".into()))?;
         let mut r_stmt = conn.prepare(
@@ -197,51 +197,117 @@ pub fn comment_square_post(
     })
 }
 
+fn load_light_graph_inputs(conn: &Connection) -> AppResult<(Vec<(String, Vec<String>)>, Vec<String>)> {
+    let dream_ids: Vec<String> = {
+        let mut stmt = conn.prepare_cached(
+            "SELECT id FROM dreams ORDER BY era_order DESC, created_at DESC",
+        )?;
+        let rows = stmt
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        rows
+    };
+
+    let mut links_map: HashMap<String, Vec<String>> = HashMap::new();
+    {
+        let mut stmt = conn.prepare_cached(
+            "SELECT dream_id, entity_id FROM dream_entity_links WHERE status = 'confirmed'",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })?;
+        for (did, eid) in rows.flatten() {
+            links_map.entry(did).or_default().push(eid);
+        }
+    }
+
+    let dream_links = dream_ids
+        .into_iter()
+        .map(|did| {
+            let eids = links_map.remove(&did).unwrap_or_default();
+            (did, eids)
+        })
+        .collect();
+
+    let entity_ids: Vec<String> = {
+        let mut stmt =
+            conn.prepare_cached("SELECT id FROM entities ORDER BY created_at ASC, name ASC")?;
+        let rows = stmt
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        rows
+    };
+
+    Ok((dream_links, entity_ids))
+}
+
 pub fn get_atlas_layout(db: &Database) -> AppResult<Vec<AtlasNodePosDto>> {
+    // 优先只读快路径：若全部节点坐标均已缓存，直接返回且不加写锁
+    let cached_hit = db.with_read_conn(|conn| {
+        let mut stmt =
+            conn.prepare_cached("SELECT node_key, x, y, pinned FROM atlas_layout_cache")?;
+        let existing_map: HashMap<String, AtlasNodePosDto> = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    AtlasNodePosDto {
+                        node_key: r.get(0)?,
+                        x: r.get(1)?,
+                        y: r.get(2)?,
+                        pinned: r.get::<_, i64>(3)? != 0,
+                    },
+                ))
+            })?
+            .collect::<rusqlite::Result<HashMap<_, _>>>()?;
+
+        let mut d_stmt = conn.prepare_cached("SELECT id FROM dreams")?;
+        let dream_ids: Vec<String> = d_stmt
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+
+        let mut e_stmt = conn.prepare_cached("SELECT id FROM entities")?;
+        let entity_ids: Vec<String> = e_stmt
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+
+        let expected_count = dream_ids.len() + entity_ids.len();
+        if existing_map.len() >= expected_count && expected_count > 0 {
+            let all_present = dream_ids
+                .iter()
+                .all(|did| existing_map.contains_key(&format!("drm:{did}")))
+                && entity_ids
+                    .iter()
+                    .all(|eid| existing_map.contains_key(&format!("ent:{eid}")));
+            if all_present {
+                return Ok(Some(existing_map.into_values().collect::<Vec<_>>()));
+            }
+        }
+        Ok(None)
+    })?;
+
+    if let Some(hit) = cached_hit {
+        return Ok(hit);
+    }
+
     db.with_tx(|tx| {
         let mut stmt =
             tx.prepare("SELECT node_key, x, y, pinned FROM atlas_layout_cache")?;
-        let existing_vec = stmt
+        let existing_map: HashMap<String, AtlasNodePosDto> = stmt
             .query_map([], |r| {
-                Ok(AtlasNodePosDto {
-                    node_key: r.get(0)?,
-                    x: r.get(1)?,
-                    y: r.get(2)?,
-                    pinned: r.get::<_, i64>(3)? != 0,
-                })
+                Ok((
+                    r.get::<_, String>(0)?,
+                    AtlasNodePosDto {
+                        node_key: r.get(0)?,
+                        x: r.get(1)?,
+                        y: r.get(2)?,
+                        pinned: r.get::<_, i64>(3)? != 0,
+                    },
+                ))
             })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
+            .collect::<rusqlite::Result<HashMap<_, _>>>()?;
 
-        let dreams = load_all_dreams(tx)?;
-        let entities = load_all_entities(tx)?;
-        let existing_map: HashMap<String, AtlasNodePosDto> = existing_vec
-            .into_iter()
-            .map(|p| (p.node_key.clone(), p))
-            .collect();
-
-        let expected_count = dreams.len() + entities.len();
-        if existing_map.len() >= expected_count && expected_count > 0 {
-            let mut all_present = true;
-            for d in &dreams {
-                if !existing_map.contains_key(&format!("drm:{}", d.id)) {
-                    all_present = false;
-                    break;
-                }
-            }
-            if all_present {
-                for e in &entities {
-                    if !existing_map.contains_key(&format!("ent:{}", e.id)) {
-                        all_present = false;
-                        break;
-                    }
-                }
-            }
-            if all_present {
-                return Ok(existing_map.into_values().collect());
-            }
-        }
-
-        let computed = compute_force_layout(&dreams, &entities, &existing_map, false);
+        let (dream_links, entity_ids) = load_light_graph_inputs(tx)?;
+        let computed = compute_force_layout_light(&dream_links, &entity_ids, &existing_map, false);
         persist_atlas_positions_tx(tx, &computed)?;
         Ok(computed)
     })
@@ -288,9 +354,8 @@ pub fn recompute_atlas_layout(db: &Database, clear_pins: bool) -> AppResult<Vec<
             })?
             .collect::<rusqlite::Result<HashMap<_, _>>>()?;
 
-        let dreams = load_all_dreams(tx)?;
-        let entities = load_all_entities(tx)?;
-        let computed = compute_force_layout(&dreams, &entities, &existing_map, true);
+        let (dream_links, entity_ids) = load_light_graph_inputs(tx)?;
+        let computed = compute_force_layout_light(&dream_links, &entity_ids, &existing_map, true);
         persist_atlas_positions_tx(tx, &computed)?;
         Ok(computed)
     })

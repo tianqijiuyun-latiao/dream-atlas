@@ -1,19 +1,21 @@
 ﻿use super::skills::resolve_skill;
+use crate::core::search::search_dream_ids;
 use crate::db::Database;
 use crate::error::AppResult;
 use crate::models::{
     AgentActionSuggestionDto, AgentMessageDto, AgentSendInput, AgentSessionDto, AgentSkillDto,
-    AgentToolTraceDto, AiCandidateDto, DreamRecordDto,
+    AgentToolTraceDto, AiCandidateDto, DreamRecordDto, DreamSeriesDto, RealityLogDto,
 };
 use crate::services::vault_service;
 use chrono::Utc;
 use rusqlite::params;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
+use std::time::Instant;
 
 pub fn list_sessions(db: &Database) -> AppResult<Vec<AgentSessionDto>> {
-    db.with_conn(|conn| {
-        let mut stmt = conn.prepare(
+    db.with_read_conn(|conn| {
+        let mut stmt = conn.prepare_cached(
             "SELECT id, title, skill_mode, linked_dream_id, created_at, updated_at
              FROM agent_sessions
              ORDER BY updated_at DESC",
@@ -87,8 +89,8 @@ pub fn delete_session(db: &Database, session_id: &str) -> AppResult<()> {
 }
 
 pub fn get_session_messages(db: &Database, session_id: &str) -> AppResult<Vec<AgentMessageDto>> {
-    db.with_conn(|conn| {
-        let mut stmt = conn.prepare(
+    db.with_read_conn(|conn| {
+        let mut stmt = conn.prepare_cached(
             "SELECT id, session_id, role, content, skill_mode, provider_name, model_name,
                     tool_trace, cited_dream_ids, suggested_entities, suggested_actions, created_at
              FROM agent_messages
@@ -214,51 +216,117 @@ pub(super) fn build_local_archive_context(
     skill: &AgentSkillDto,
     focused_dream_ids: &[String],
 ) -> AppResult<LocalArchiveContext> {
-    let vault = vault_service::load_vault_state(db)?;
     let has_focused = !focused_dream_ids.is_empty();
+    let include_sleep = wants_sleep_context(query, skill);
 
-    let mut picked_dreams: Vec<DreamRecordDto> = Vec::new();
-    let mut seen_ids: HashSet<String> = HashSet::new();
-    let mut search_elapsed_ms = 0u64;
+    let (picked_dreams, entities, series_list, reality_logs, search_elapsed_ms) =
+        db.with_read_conn(|conn| {
+            let mut picked: Vec<DreamRecordDto> = Vec::new();
+            let mut seen_ids: HashSet<String> = HashSet::new();
+            let mut elapsed_ms = 0u64;
 
-    if has_focused {
-        // 用户显式勾选了 1~N 场聚焦梦境：严格只使用这些梦境，绝不自动塞入无关草稿或其它剧集
-        for fid in focused_dream_ids {
-            if let Some(d) = vault.dreams.iter().find(|d| &d.id == fid) {
-                if seen_ids.insert(d.id.clone()) {
-                    picked_dreams.push(d.clone());
+            if has_focused {
+                let loaded = vault_service::load_dreams_by_ids(conn, focused_dream_ids)?;
+                for d in loaded {
+                    if seen_ids.insert(d.id.clone()) {
+                        picked.push(d);
+                    }
                 }
-            }
-        }
-    } else {
-        // 全库智能检索模式：过滤掉空白正文草稿（除非全库没有任何正文梦境）
-        let search_res = vault_service::search_vault(db, query)?;
-        search_elapsed_ms = search_res.elapsed_ms;
-        let has_any_non_empty = vault.dreams.iter().any(dream_has_body);
+            } else {
+                let t0 = Instant::now();
+                let hit_ids = search_dream_ids(conn, query, 12)?;
+                elapsed_ms = t0.elapsed().as_millis() as u64;
 
-        for d in search_res.dreams.into_iter().take(6) {
-            if (!has_any_non_empty || dream_has_body(&d)) && seen_ids.insert(d.id.clone()) {
-                picked_dreams.push(d);
-                if picked_dreams.len() >= 4 {
-                    break;
+                let has_any_non_empty: bool = conn
+                    .query_row(
+                        "SELECT EXISTS(SELECT 1 FROM dreams WHERE length(trim(raw_content)) > 0)",
+                        [],
+                        |r| r.get::<_, i64>(0),
+                    )
+                    .map(|v| v != 0)?;
+
+                let candidates = vault_service::load_dreams_by_ids(conn, &hit_ids)?;
+                for d in candidates {
+                    if (!has_any_non_empty || dream_has_body(&d)) && seen_ids.insert(d.id.clone()) {
+                        picked.push(d);
+                        if picked.len() >= 4 {
+                            break;
+                        }
+                    }
                 }
-            }
-        }
 
-        if picked_dreams.len() < 3 {
-            for d in &vault.dreams {
-                if (!has_any_non_empty || dream_has_body(d)) && seen_ids.insert(d.id.clone()) {
-                    picked_dreams.push(d.clone());
-                    if picked_dreams.len() >= 4 {
-                        break;
+                if picked.len() < 3 {
+                    let mut recent_stmt = conn.prepare_cached(
+                        if has_any_non_empty {
+                            "SELECT id FROM dreams WHERE length(trim(raw_content)) > 0 ORDER BY era_order DESC, created_at DESC LIMIT 6"
+                        } else {
+                            "SELECT id FROM dreams ORDER BY era_order DESC, created_at DESC LIMIT 6"
+                        },
+                    )?;
+                    let recent_ids: Vec<String> = recent_stmt
+                        .query_map([], |r| r.get(0))?
+                        .collect::<rusqlite::Result<Vec<_>>>()?;
+                    let recent_dreams = vault_service::load_dreams_by_ids(conn, &recent_ids)?;
+                    for d in recent_dreams {
+                        if seen_ids.insert(d.id.clone()) {
+                            picked.push(d);
+                            if picked.len() >= 4 {
+                                break;
+                            }
+                        }
                     }
                 }
             }
-        }
-    }
 
-    let ent_map: HashMap<String, String> = vault
-        .entities
+            let entities = vault_service::load_all_entities(conn)?;
+
+            let series_list = if skill.include_series {
+                let mut s_stmt = conn.prepare_cached(
+                    "SELECT id, name, world_setting FROM dream_series ORDER BY created_at ASC",
+                )?;
+                let rows = s_stmt
+                    .query_map([], |r| {
+                        Ok(DreamSeriesDto {
+                            id: r.get(0)?,
+                            name: r.get(1)?,
+                            world_setting: r.get(2)?,
+                        })
+                    })?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                rows
+            } else {
+                Vec::new()
+            };
+
+            let reality_logs = if include_sleep {
+                let mut rl_stmt = conn.prepare_cached(
+                    "SELECT log_date, dream_recall_state, sleep_quality, stress_level, physio_tags, notes
+                     FROM reality_logs ORDER BY log_date DESC LIMIT 7",
+                )?;
+                let rows = rl_stmt
+                    .query_map([], |r| {
+                        let tags_raw: String = r.get(4)?;
+                        let sq: Option<i64> = r.get(2)?;
+                        let sl: Option<i64> = r.get(3)?;
+                        Ok(RealityLogDto {
+                            log_date: r.get(0)?,
+                            dream_recall_state: r.get(1)?,
+                            sleep_quality: sq.map(|v| v.clamp(1, 5) as u8),
+                            stress_level: sl.map(|v| v.clamp(1, 5) as u8),
+                            physio_tags: serde_json::from_str(&tags_raw).unwrap_or_default(),
+                            notes: r.get(5)?,
+                        })
+                    })?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                rows
+            } else {
+                Vec::new()
+            };
+
+            Ok((picked, entities, series_list, reality_logs, elapsed_ms))
+        })?;
+
+    let ent_map: HashMap<String, String> = entities
         .iter()
         .map(|e| (e.id.clone(), format!("{}({})", e.name, e.entity_type)))
         .collect();
@@ -281,8 +349,7 @@ pub(super) fn build_local_archive_context(
         .collect();
 
     let entity_names: Vec<String> = if has_focused {
-        vault
-            .entities
+        entities
             .iter()
             .filter(|e| {
                 picked_entity_ids.contains(e.id.as_str())
@@ -293,8 +360,7 @@ pub(super) fn build_local_archive_context(
             .map(|e| format!("{}[{}]", e.name, e.entity_type))
             .collect()
     } else {
-        vault
-            .entities
+        entities
             .iter()
             .take(18)
             .map(|e| format!("{}[{}]", e.name, e.entity_type))
@@ -302,8 +368,7 @@ pub(super) fn build_local_archive_context(
     };
 
     let series_names: Vec<String> = if skill.include_series {
-        vault
-            .series
+        series_list
             .iter()
             .filter(|s| {
                 picked_series_ids.contains(s.id.as_str())
@@ -318,10 +383,8 @@ pub(super) fn build_local_archive_context(
         Vec::new()
     };
 
-    let include_sleep = wants_sleep_context(query, skill);
     let recent_sleep: Vec<String> = if include_sleep {
-        vault
-            .reality_logs
+        reality_logs
             .iter()
             .take(7)
             .map(|r| {

@@ -21,6 +21,21 @@ pub(crate) struct AgentStreamChunkEvent {
     delta: String,
 }
 
+pub(crate) async fn run_blocking_ipc<T, F>(f: F) -> Result<crate::error::IpcEnvelope<T>, ()>
+where
+    T: Send + 'static,
+    F: FnOnce() -> crate::error::AppResult<T> + Send + 'static,
+{
+    let res = tauri::async_runtime::spawn_blocking(f)
+        .await
+        .unwrap_or_else(|e| {
+            Err(crate::error::AppError::Internal(format!(
+                "后台任务异常: {e}"
+            )))
+        });
+    Ok(crate::error::envelope_from_result(res))
+}
+
 pub mod agent;
 pub mod ai;
 pub mod desktop;
