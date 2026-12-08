@@ -303,4 +303,193 @@ mod tests {
         assert!(similar_ms < 250.0, "find_similar_dreams_hybrid too slow: {similar_ms:.2}ms");
         assert!(layout_warm_ms < 100.0, "warm get_atlas_layout too slow: {layout_warm_ms:.2}ms");
     }
+
+    #[test]
+    fn batch_import_single_tx_and_streaming_export_work() {
+        struct CleanDir(std::path::PathBuf);
+        impl Drop for CleanDir {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let dir = CleanDir(
+            std::env::temp_dir().join(format!("dream_atlas_io_{}", uuid::Uuid::new_v4().simple())),
+        );
+        std::fs::create_dir_all(&dir.0).unwrap();
+        let db = Database::open(&dir.0).expect("open io test db");
+
+        let raw: String = (0..100)
+            .map(|i| format!("第 {i} 条批量导入梦境碎片：穿过[[玻璃长廊{i}]]看见霓虹灯与潮汐 #批量测试"))
+            .collect::<Vec<_>>()
+            .join("\n---\n");
+
+        let s1 = import_batch_paste(&db, &raw).expect("batch paste");
+        assert_eq!(s1.imported_count, 100);
+        assert_eq!(s1.skipped_duplicate_count, 0);
+        assert_eq!(s1.failed_count, 0);
+
+        let s2 = import_batch_paste(&db, &raw).expect("idempotent re-paste");
+        assert_eq!(s2.imported_count, 0);
+        assert_eq!(s2.skipped_duplicate_count, 100);
+
+        let md_path = dir.0.join("export.md");
+        let md_bytes = export_vault_to_file(&db, &md_path.to_string_lossy(), "markdown").unwrap();
+        assert!(md_bytes > 1000);
+        let md_text = std::fs::read_to_string(&md_path).unwrap();
+        assert!(md_text.contains("第 0 条批量导入梦境碎片"));
+        assert!(md_text.contains("第 99 条批量导入梦境碎片"));
+
+        let c_path = dir.0.join("counselor.md");
+        let c_bytes = export_vault_to_file(&db, &c_path.to_string_lossy(), "counselor").unwrap();
+        assert!(c_bytes > 200);
+        let c_text = std::fs::read_to_string(&c_path).unwrap();
+        assert!(c_text.contains("统计样本：110 场梦"));
+
+        let j_path = dir.0.join("vault.json");
+        let j_bytes = export_vault_to_file(&db, &j_path.to_string_lossy(), "json").unwrap();
+        assert!(j_bytes > 1000);
+        let j_text = std::fs::read_to_string(&j_path).unwrap();
+        let parsed: crate::models::VaultStateDto = serde_json::from_str(&j_text).unwrap();
+        assert_eq!(parsed.dreams.len(), 110);
+    }
+
+    #[test]
+    #[ignore]
+    fn phase3_release_bench_5000_dreams() {
+        struct BenchDir(std::path::PathBuf);
+        impl Drop for BenchDir {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let dir = BenchDir(
+            std::env::temp_dir().join(format!("dream_atlas_5k_{}", uuid::Uuid::new_v4().simple())),
+        );
+        std::fs::create_dir_all(&dir.0).unwrap();
+        let db = Database::open(&dir.0).expect("open 5k bench db");
+        crate::core::search::warmup_jieba();
+
+        db.with_tx(|tx| {
+            let mut entity_ids = Vec::with_capacity(40);
+            for e in 0..40 {
+                let eid = format!("ent_5k_{e}");
+                tx.execute(
+                    "INSERT INTO entities(id, entity_type, name, normalized_name, aliases, is_real_world, description, created_at, updated_at)
+                     VALUES (?1, 'symbol', ?2, ?3, '[]', 0, '基准实体', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+                    rusqlite::params![eid, format!("星海意象{e}"), format!("norm_5k_{e}")],
+                )?;
+                entity_ids.push(eid);
+            }
+
+            let base_body = "夜色下穿过薄雾长廊抵达悬浮在半空的星海图书馆，远处钟楼传出潮汐回响。";
+            for i in 0..4500 {
+                let did = format!("d_rel_{i:04}");
+                let title = if i == 42 {
+                    "星海图书馆的钟楼回响".to_string()
+                } else {
+                    format!("凌晨梦境记录 #{i:04}")
+                };
+                let body = format!("第{i}夜记录：{base_body} #星海 #{i}");
+                let date_str = format!("2024-{:02}-{:02}", (i % 12) + 1, (i % 28) + 1);
+                let era_order = 20240000 + i as i64;
+                tx.execute(
+                    "INSERT INTO dreams(id, title, raw_content, date_type, dream_date, fuzzy_era, era_order, era_label, dream_type, lucidity_score, sensory_intensities, emotion_tags, reality_anchor, status, source_label, audio_path, series_id, is_public, public_post_id, created_at, updated_at)
+                     VALUES (?1, ?2, ?3, 'exact', ?4, '', ?5, '2024年', 'vivid', 4, '{\"tactile\":4}', '[\"惊奇\"]', '清晨唤醒', 'organized', '基准测试', NULL, NULL, 0, NULL, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+                    rusqlite::params![did, title, body, date_str, era_order],
+                )?;
+                for k in 0..3 {
+                    let eid = &entity_ids[(i + k) % entity_ids.len()];
+                    tx.execute(
+                        "INSERT INTO dream_entity_links(dream_id, entity_id, role_context, source, status, link_origin, confidence, mention_count, created_at, updated_at)
+                         VALUES (?1, ?2, '关联', 'manual', 'confirmed', 'inline', 0.9, 1, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+                        rusqlite::params![did, eid],
+                    )?;
+                }
+                crate::core::search::upsert_dream_search_tokens(
+                    tx,
+                    &did,
+                    &title,
+                    &body,
+                    "",
+                    &["惊奇".to_string()],
+                    "清晨唤醒",
+                )?;
+            }
+            Ok(())
+        })
+        .expect("seed 4500 dreams");
+
+        let paste_500: String = (0..500)
+            .map(|i| format!("第{i}条 批量导入雾夜梦境碎片：走向星海车站 [[星海意象0]] #批量"))
+            .collect::<Vec<_>>()
+            .join("\n---\n");
+
+        let t_imp = std::time::Instant::now();
+        let imp_res = import_batch_paste(&db, &paste_500).unwrap();
+        let batch_import_ms = t_imp.elapsed().as_secs_f64() * 1000.0;
+        assert_eq!(imp_res.imported_count, 500);
+
+        let t_load = std::time::Instant::now();
+        let all = db.with_read_conn(load_all_dreams).unwrap();
+        let load_ms = t_load.elapsed().as_secs_f64() * 1000.0;
+        assert!(all.len() >= 5010);
+
+        let t_fts = std::time::Instant::now();
+        let fts_res = search_vault(&db, "星海图书馆").unwrap();
+        let fts_ms = t_fts.elapsed().as_secs_f64() * 1000.0;
+        assert!(!fts_res.dreams.is_empty());
+
+        let t_s1 = std::time::Instant::now();
+        let s1_res = search_vault(&db, "雾").unwrap();
+        let single_ms = t_s1.elapsed().as_secs_f64() * 1000.0;
+        assert!(!s1_res.dreams.is_empty());
+
+        let t_sim = std::time::Instant::now();
+        let sim_res =
+            crate::services::ai_adapter::find_similar_dreams_hybrid(&db, "d_rel_0042", 5).unwrap();
+        let sim_ms = t_sim.elapsed().as_secs_f64() * 1000.0;
+        assert!(!sim_res.is_empty());
+
+        let mut upd = all.iter().find(|d| d.id == "d_rel_0042").unwrap().clone();
+        upd.raw_content.push_str("\n新增细节。");
+        let t_up = std::time::Instant::now();
+        upsert_dream(&db, upd, false).unwrap();
+        let upsert_ms = t_up.elapsed().as_secs_f64() * 1000.0;
+
+        let t_ac = std::time::Instant::now();
+        let cold = get_atlas_layout(&db).unwrap();
+        let atlas_cold_ms = t_ac.elapsed().as_secs_f64() * 1000.0;
+        assert!(cold.len() >= 5010);
+
+        let t_aw = std::time::Instant::now();
+        let warm = get_atlas_layout(&db).unwrap();
+        let atlas_warm_ms = t_aw.elapsed().as_secs_f64() * 1000.0;
+        assert_eq!(warm.len(), cold.len());
+
+        let md_path = dir.0.join("5k.md");
+        let t_md = std::time::Instant::now();
+        let md_bytes = export_vault_to_file(&db, &md_path.to_string_lossy(), "markdown").unwrap();
+        let export_md_ms = t_md.elapsed().as_secs_f64() * 1000.0;
+        assert!(md_bytes > 500_000);
+
+        let c_path = dir.0.join("5k_counselor.md");
+        let t_c = std::time::Instant::now();
+        let _c_bytes = export_vault_to_file(&db, &c_path.to_string_lossy(), "counselor").unwrap();
+        let export_counselor_ms = t_c.elapsed().as_secs_f64() * 1000.0;
+
+        println!(
+            "[phase3_release_bench_5000_dreams] total_dreams={} | batch_import_500={:.2}ms | load_all_5k={:.2}ms | search_fts={:.2}ms | search_single_char={:.2}ms | similar_hybrid={:.2}ms | upsert_dream={:.2}ms | atlas_cold_5k={:.2}ms | atlas_warm_5k={:.2}ms | export_md_5k={:.2}ms | export_counselor={:.2}ms",
+            all.len(),
+            batch_import_ms,
+            load_ms,
+            fts_ms,
+            single_ms,
+            sim_ms,
+            upsert_ms,
+            atlas_cold_ms,
+            atlas_warm_ms,
+            export_md_ms,
+            export_counselor_ms
+        );
+    }
 }

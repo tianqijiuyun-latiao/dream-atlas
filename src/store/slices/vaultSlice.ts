@@ -31,6 +31,7 @@ export function applyThemeAttr(theme: ThemeId) {
 export const createVaultSlice: AppSliceCreator<VaultSlice> = (set, get) => ({
   ready: false,
   vault: isTauriRuntime() ? createInitialVaultState() : loadVaultStateLocal(),
+  dreamMetaVersion: 0,
   status: null,
   locked: false,
   page: 'timeline',
@@ -93,8 +94,9 @@ export const createVaultSlice: AppSliceCreator<VaultSlice> = (set, get) => ({
         celebratedMilestones: bootRes.data.celebratedMilestones ?? []
       };
       applyThemeAttr(normalizedBoot.theme);
-      set({
+      set(s => ({
         vault: normalizedBoot,
+        dreamMetaVersion: s.dreamMetaVersion + 1,
         activeDreamId: normalizedBoot.dreams[0]?.id ?? 'd1',
         status: statusRes.ok && statusRes.data ? statusRes.data : null,
         aiConfig: aiRes.ok && aiRes.data ? aiRes.data : null,
@@ -105,7 +107,7 @@ export const createVaultSlice: AppSliceCreator<VaultSlice> = (set, get) => ({
         lanDropRunning: loadedLanRunning,
         locked: Boolean(statusRes.ok && statusRes.data?.hasPinLock),
         ready: true
-      });
+      }));
     } else {
       applyThemeAttr(get().vault.theme);
       set({
@@ -186,10 +188,11 @@ export const createVaultSlice: AppSliceCreator<VaultSlice> = (set, get) => ({
     ]);
     if (bootRes.ok && bootRes.data) {
       applyThemeAttr(bootRes.data.theme);
-      set({
-        vault: bootRes.data,
+      set(s => ({
+        vault: bootRes.data!,
+        dreamMetaVersion: s.dreamMetaVersion + 1,
         status: statusRes.ok && statusRes.data ? statusRes.data : get().status
-      });
+      }));
     }
   },
 
@@ -425,13 +428,22 @@ export const createVaultSlice: AppSliceCreator<VaultSlice> = (set, get) => ({
         nextDream = synced.dream;
         nextEntities = synced.entities;
       }
+      const prevDream = s.vault.dreams.find(d => d.id === nextDream.id);
+      const metaChanged =
+        !prevDream ||
+        prevDream.title !== nextDream.title ||
+        prevDream.status !== nextDream.status ||
+        prevDream.dateType !== nextDream.dateType ||
+        prevDream.dreamDate !== nextDream.dreamDate;
       const nextVault: VaultState = {
         ...s.vault,
         entities: nextEntities,
         dreams: s.vault.dreams.map(d => (d.id === nextDream.id ? nextDream : d))
       };
       saveVaultStateLocal(nextVault);
-      return { vault: nextVault };
+      return metaChanged
+        ? { vault: nextVault, dreamMetaVersion: s.dreamMetaVersion + 1 }
+        : { vault: nextVault };
     });
 
     if (isTauriRuntime()) {
@@ -446,19 +458,25 @@ export const createVaultSlice: AppSliceCreator<VaultSlice> = (set, get) => ({
         const res = await bridge.upsertDream(payload.dream, payload.syncEntities);
         if (res.ok && res.data) {
           const [savedDream, allEntities] = res.data;
-          set(s => ({
-            vault: {
-              ...s.vault,
-              entities: allEntities,
-              dreams: s.vault.dreams.map(d =>
-                d.id === savedDream.id
-                  ? pendingSavePayloads.has(savedDream.id)
-                    ? { ...d, confirmedEntityIds: savedDream.confirmedEntityIds }
-                    : savedDream
-                  : d
-              )
-            }
-          }));
+          set(s => {
+            const preserveEntities =
+              !payload.syncEntities &&
+              payload.dream.aiSuggestions.length === 0 &&
+              allEntities.length === s.vault.entities.length;
+            return {
+              vault: {
+                ...s.vault,
+                entities: preserveEntities ? s.vault.entities : allEntities,
+                dreams: s.vault.dreams.map(d =>
+                  d.id === savedDream.id
+                    ? pendingSavePayloads.has(savedDream.id)
+                      ? { ...d, confirmedEntityIds: savedDream.confirmedEntityIds }
+                      : savedDream
+                    : d
+                )
+              }
+            };
+          });
         }
       }, 350);
       pendingSaveTimers.set(nextDream.id, timer);
@@ -500,6 +518,7 @@ export const createVaultSlice: AppSliceCreator<VaultSlice> = (set, get) => ({
       saveVaultStateLocal(nextVault);
       return {
         vault: nextVault,
+        dreamMetaVersion: s.dreamMetaVersion + 1,
         activeDreamId:
           s.activeDreamId === dreamId ? (remaining[0]?.id ?? '') : s.activeDreamId,
         page: s.page === 'workbench' && s.activeDreamId === dreamId ? 'timeline' : s.page
@@ -554,6 +573,7 @@ export const createVaultSlice: AppSliceCreator<VaultSlice> = (set, get) => ({
           entities: allEntities,
           dreams: [saved, ...s.vault.dreams]
         },
+        dreamMetaVersion: s.dreamMetaVersion + 1,
         activeDreamId: openWorkbench ? saved.id : s.activeDreamId,
         page: openWorkbench ? 'workbench' : 'timeline'
       }));
@@ -568,6 +588,7 @@ export const createVaultSlice: AppSliceCreator<VaultSlice> = (set, get) => ({
         saveVaultStateLocal(nextVault);
         return {
           vault: nextVault,
+          dreamMetaVersion: s.dreamMetaVersion + 1,
           activeDreamId: openWorkbench ? synced.dream.id : s.activeDreamId,
           page: openWorkbench ? 'workbench' : 'timeline'
         };
@@ -628,6 +649,7 @@ export const createVaultSlice: AppSliceCreator<VaultSlice> = (set, get) => ({
           entities: allEntities,
           dreams: [saved, ...s.vault.dreams]
         },
+        dreamMetaVersion: s.dreamMetaVersion + 1,
         activeDreamId: input.openWorkbench ? saved.id : s.activeDreamId,
         page: input.openWorkbench ? 'workbench' : 'timeline'
       }));
@@ -642,6 +664,7 @@ export const createVaultSlice: AppSliceCreator<VaultSlice> = (set, get) => ({
         saveVaultStateLocal(nextVault);
         return {
           vault: nextVault,
+          dreamMetaVersion: s.dreamMetaVersion + 1,
           activeDreamId: input.openWorkbench ? synced.dream.id : s.activeDreamId,
           page: input.openWorkbench ? 'workbench' : 'timeline'
         };
@@ -881,7 +904,7 @@ export const createVaultSlice: AppSliceCreator<VaultSlice> = (set, get) => ({
         };
         saveVaultStateLocal(nextVault);
         get().toast(`已成功导入 ${res.drafts.length} 条待整理草稿！`);
-        return { vault: nextVault };
+        return { vault: nextVault, dreamMetaVersion: s.dreamMetaVersion + 1 };
       });
     }
     set({ importOpen: false, page: 'timeline' });
@@ -935,7 +958,12 @@ export const createVaultSlice: AppSliceCreator<VaultSlice> = (set, get) => ({
         dreams: [synced.dream, ...s.vault.dreams]
       };
       saveVaultStateLocal(nextVault);
-      return { vault: nextVault, importOpen: false, page: 'timeline' };
+      return {
+        vault: nextVault,
+        dreamMetaVersion: s.dreamMetaVersion + 1,
+        importOpen: false,
+        page: 'timeline'
+      };
     });
     get().toast(`已导入 1 条草稿（${sourceLabel}）`);
   },
@@ -1157,12 +1185,13 @@ export const createVaultSlice: AppSliceCreator<VaultSlice> = (set, get) => ({
     const res = await bridge.resetDemo();
     if (res.ok && res.data) {
       applyThemeAttr(res.data.theme);
-      set({
-        vault: res.data,
-        activeDreamId: res.data.dreams[0]?.id ?? 'd1',
+      set(s => ({
+        vault: res.data!,
+        dreamMetaVersion: s.dreamMetaVersion + 1,
+        activeDreamId: res.data!.dreams[0]?.id ?? 'd1',
         settingsOpen: false,
         page: 'timeline'
-      });
+      }));
       get().toast('已重置为初始演示数据');
     } else {
       get().toast(res.error?.message ?? '重置失败');

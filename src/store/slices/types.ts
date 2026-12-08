@@ -49,6 +49,7 @@ export interface QuickDraftState {
 export interface VaultSlice {
   ready: boolean;
   vault: VaultState;
+  dreamMetaVersion: number;
   status: VaultStatusDto | null;
   locked: boolean;
   page: NavPage;

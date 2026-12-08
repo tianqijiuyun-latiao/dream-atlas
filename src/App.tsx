@@ -84,6 +84,7 @@ import { useVaultStore } from './store/useVaultStore';
 export const App: React.FC = () => {
   const {
     vault,
+    dreamMetaVersion,
     status,
     page,
     activeDreamId,
@@ -118,6 +119,7 @@ export const App: React.FC = () => {
   } = useVaultStore(
     useShallow(s => ({
       vault: s.vault,
+      dreamMetaVersion: s.dreamMetaVersion,
       status: s.status,
       page: s.page,
       activeDreamId: s.activeDreamId,
@@ -191,31 +193,38 @@ export const App: React.FC = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const activeDream =
-    vault.dreams.find(d => d.id === activeDreamId) ?? vault.dreams[0] ?? null;
+  const dreamById = useMemo(
+    () => new Map(vault.dreams.map(d => [d.id, d])),
+    [vault.dreams]
+  );
+
+  const activeDream = dreamById.get(activeDreamId) ?? vault.dreams[0] ?? null;
   const activeBibleSeries = storyBibleSeriesId
     ? vault.series.find(s => s.id === storyBibleSeriesId) ?? null
     : null;
 
-  const draftCount = useMemo(
-    () => vault.dreams.filter(d => d.status === 'draft').length,
-    [vault.dreams]
-  );
-  const streak = useMemo(
-    () =>
-      computeStreakSummary(
-        vault.dreams,
-        vault.realityLogs ?? [],
-        vault.celebratedMilestones ?? []
-      ),
-    [vault.dreams, vault.realityLogs, vault.celebratedMilestones]
-  );
-  const publishDream = publishDreamId
-    ? vault.dreams.find(d => d.id === publishDreamId) ?? null
-    : null;
-  const posterDream = posterDreamId
-    ? vault.dreams.find(d => d.id === posterDreamId) ?? null
-    : null;
+  const draftCount = useMemo(() => {
+    void dreamMetaVersion;
+    const list = useVaultStore.getState().vault.dreams;
+    let cnt = 0;
+    for (const d of list) {
+      if (d.status === 'draft') cnt += 1;
+    }
+    return cnt;
+  }, [dreamMetaVersion]);
+
+  const streak = useMemo(() => {
+    void dreamMetaVersion;
+    const list = useVaultStore.getState().vault.dreams;
+    return computeStreakSummary(
+      list,
+      vault.realityLogs ?? [],
+      vault.celebratedMilestones ?? []
+    );
+  }, [dreamMetaVersion, vault.realityLogs, vault.celebratedMilestones]);
+
+  const publishDream = publishDreamId ? dreamById.get(publishDreamId) ?? null : null;
+  const posterDream = posterDreamId ? dreamById.get(posterDreamId) ?? null : null;
 
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
     try {

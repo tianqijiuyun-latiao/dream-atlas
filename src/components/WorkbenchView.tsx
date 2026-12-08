@@ -1,6 +1,6 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { getDreamAura } from '../core/aura';
-import { findDuplicateDream, suggestUniqueDreamTitle } from '../core/dreamTitle';
+import { normalizeDreamTitle } from '../core/dreamTitle';
 import { bridge, isTauriRuntime } from '../services/bridge';
 import { STORY_TREES } from '../services/seedData';
 import {
@@ -207,37 +207,67 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
 
   const coverMedia = mediaList.find(m => m.kind === 'cover') ?? null;
 
-  const duplicateTitleDream = useMemo(
-    () => findDuplicateDream(titleDraft, allDreams, dream.id),
-    [titleDraft, allDreams, dream.id]
-  );
-  const suggestedUniqueTitle = useMemo(
-    () =>
-      duplicateTitleDream ? suggestUniqueDreamTitle(titleDraft, allDreams, dream.id) : '',
-    [duplicateTitleDream, titleDraft, allDreams, dream.id]
-  );
+  const allDreamsRef = useRef(allDreams);
+  allDreamsRef.current = allDreams;
+
+  const otherTitleMap = useMemo(() => {
+    const map = new Map<string, DreamRecordDto>();
+    for (const d of allDreamsRef.current) {
+      if (d.id === dream.id) continue;
+      const norm = normalizeDreamTitle(d.title);
+      if (norm && !map.has(norm)) {
+        map.set(norm, d);
+      }
+    }
+    return map;
+  }, [dream.id, allDreams.length]);
+
+  const duplicateTitleDream = useMemo(() => {
+    const norm = normalizeDreamTitle(titleDraft);
+    return norm ? otherTitleMap.get(norm) ?? null : null;
+  }, [titleDraft, otherTitleMap]);
+
+  const suggestedUniqueTitle = useMemo(() => {
+    if (!duplicateTitleDream) return '';
+    const trimmed = titleDraft.trim();
+    if (!trimmed) return '';
+    const base = trimmed.replace(/\s*\(\d+\)$/, '').trim() || trimmed;
+    let n = 2;
+    while (n < 999) {
+      const candidate = `${base} (${n})`;
+      if (!otherTitleMap.has(normalizeDreamTitle(candidate))) {
+        return candidate;
+      }
+      n += 1;
+    }
+    return `${base} (${Date.now() % 1000})`;
+  }, [duplicateTitleDream, titleDraft, otherTitleMap]);
 
   useEffect(() => {
     setRelTargetId(prev =>
-      prev && prev !== dream.id && allDreams.some(d => d.id === prev) ? prev : ''
+      prev && prev !== dream.id && allDreamsRef.current.some(d => d.id === prev) ? prev : ''
     );
-  }, [dream.id, allDreams]);
+  }, [dream.id, allDreams.length]);
 
+  const confirmedEntitiesKey = dream.confirmedEntityIds.join(',');
   useEffect(() => {
+    if (!isTauriRuntime()) {
+      setHybridSimilar([]);
+      return;
+    }
     let active = true;
-    if (isTauriRuntime()) {
+    const timer = window.setTimeout(() => {
       void bridge.findSimilarDreamsHybrid(dream.id).then(res => {
         if (active && res.ok && res.data) {
           setHybridSimilar(res.data);
         }
       });
-    } else {
-      setHybridSimilar([]);
-    }
+    }, 250);
     return () => {
       active = false;
+      window.clearTimeout(timer);
     };
-  }, [dream.id, dream.rawContent]);
+  }, [dream.id, confirmedEntitiesKey]);
 
   const handleClickInlineEntity = (name: string) => {
     const found = entities.find(e => e.normalizedName === name.trim().toLowerCase());
@@ -570,7 +600,8 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                 onChange={e => {
                   const val = e.target.value;
                   setTitleDraft(val);
-                  if (!findDuplicateDream(val, allDreams, dream.id)) {
+                  const norm = normalizeDreamTitle(val);
+                  if (!norm || !otherTitleMap.has(norm)) {
                     onUpdateDream({ ...dream, title: val });
                   }
                 }}

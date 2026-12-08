@@ -75,24 +75,35 @@ export const CalendarBoard: React.FC<CalendarBoardProps> = ({
     setCalMonth(m);
   };
 
-  const firstDay = new Date(calYear, calMonth, 1).getDay();
-  const mondayOffset = (firstDay + 6) % 7;
-  const monthStr = `${calYear}-${String(calMonth + 1).padStart(2, '0')}`;
-  const firstMonthIso = `${monthStr}-01`;
-  const gridStartIso = shiftIsoDate(firstMonthIso, -mondayOffset);
-  const calCells = Array.from({ length: 42 }, (_, idx) => shiftIsoDate(gridStartIso, idx));
+  const { monthStr, calCells } = useMemo(() => {
+    const firstDay = new Date(calYear, calMonth, 1).getDay();
+    const mondayOffset = (firstDay + 6) % 7;
+    const mStr = `${calYear}-${String(calMonth + 1).padStart(2, '0')}`;
+    const firstMonthIso = `${mStr}-01`;
+    const gridStartIso = shiftIsoDate(firstMonthIso, -mondayOffset);
+    const cells = Array.from({ length: 42 }, (_, idx) => shiftIsoDate(gridStartIso, idx));
+    return { monthStr: mStr, calCells: cells };
+  }, [calYear, calMonth]);
 
-  const byDate = new Map<string, DreamRecordDto[]>();
-  dreams.forEach(d => {
-    if (d.dateType === 'exact' && d.dreamDate) {
-      const list = byDate.get(d.dreamDate) ?? [];
-      list.push(d);
-      byDate.set(d.dreamDate, list);
+  const { byDate, fuzzyDreams } = useMemo(() => {
+    const dateMap = new Map<string, DreamRecordDto[]>();
+    const fuzzy: DreamRecordDto[] = [];
+    for (const d of dreams) {
+      if (d.dateType === 'exact' && d.dreamDate) {
+        let list = dateMap.get(d.dreamDate);
+        if (!list) {
+          list = [];
+          dateMap.set(d.dreamDate, list);
+        }
+        list.push(d);
+      } else if (d.dateType === 'fuzzy') {
+        fuzzy.push(d);
+      }
     }
-  });
+    return { byDate: dateMap, fuzzyDreams: fuzzy };
+  }, [dreams]);
 
   const dayDreams = byDate.get(calSelectedDate) ?? [];
-  const fuzzyDreams = dreams.filter(d => d.dateType === 'fuzzy');
   const selectedLog = logByDate.get(calSelectedDate);
   const selectedAlmanac = getDayAlmanac(calSelectedDate, todayIso);
   const isSelectedFuture = calSelectedDate > todayIso;

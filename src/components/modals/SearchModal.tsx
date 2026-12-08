@@ -32,18 +32,25 @@ export const SearchModal: React.FC<SearchModalProps> = ({
     }
   }, [open]);
 
+  const dreamsRef = useRef(dreams);
+  const entitiesRef = useRef(entities);
+  dreamsRef.current = dreams;
+  entitiesRef.current = entities;
+
   useEffect(() => {
     if (!open) return;
     let active = true;
     const timer = window.setTimeout(async () => {
+      const curDreams = dreamsRef.current;
+      const curEntities = entitiesRef.current;
       if (isTauriRuntime()) {
         const res = await bridge.searchDreams(query, {
           theme: 'starlight',
           aiMode: 'offline',
           heroCollapsed: false,
           celebrationEnabled: true,
-          dreams,
-          entities,
+          dreams: curDreams,
+          entities: curEntities,
           series: [],
           desensitizeRules: [],
           squarePosts: [],
@@ -57,12 +64,12 @@ export const SearchModal: React.FC<SearchModalProps> = ({
       } else {
         const q = query.trim().toLowerCase();
         setMatchedDreams(
-          dreams
+          curDreams
             .filter(d => !q || `${d.title} ${d.rawContent} ${d.fuzzyEra}`.toLowerCase().includes(q))
             .slice(0, 6)
         );
         setMatchedEnts(
-          entities
+          curEntities
             .filter(e => !q || `${e.name} ${e.description}`.toLowerCase().includes(q))
             .slice(0, 6)
         );
@@ -73,7 +80,7 @@ export const SearchModal: React.FC<SearchModalProps> = ({
       active = false;
       window.clearTimeout(timer);
     };
-  }, [open, query, dreams, entities]);
+  }, [open, query]);
 
   if (!open) return null;
 
