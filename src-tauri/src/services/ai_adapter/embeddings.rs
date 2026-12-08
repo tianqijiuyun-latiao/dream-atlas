@@ -14,28 +14,6 @@ use rusqlite::{params, OptionalExtension};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 
-fn cosine_similarity(a: &[f32], b: &[f32]) -> f64 {
-    if a.is_empty() || a.len() != b.len() {
-        return 0.0;
-    }
-    let mut dot = 0.0f64;
-    let mut norm_a = 0.0f64;
-    let mut norm_b = 0.0f64;
-    for (&x, &y) in a.iter().zip(b.iter()) {
-        let xf = x as f64;
-        let yf = y as f64;
-        dot += xf * yf;
-        norm_a += xf * xf;
-        norm_b += yf * yf;
-    }
-    let denom = norm_a.sqrt() * norm_b.sqrt();
-    if denom <= 1e-12 {
-        0.0
-    } else {
-        (dot / denom).clamp(-1.0, 1.0)
-    }
-}
-
 fn floats_to_le_bytes(floats: &[f32]) -> Vec<u8> {
     let mut bytes = Vec::with_capacity(floats.len() * 4);
     for &f in floats {
@@ -49,6 +27,25 @@ fn le_bytes_to_floats(bytes: &[u8]) -> Vec<f32> {
         .chunks_exact(4)
         .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
         .collect()
+}
+
+fn cosine_similarity_with_le_bytes(a: &[f32], a_norm: f64, blob: &[u8]) -> Option<f64> {
+    if a_norm <= 1e-12 || blob.len() != a.len() * 4 {
+        return None;
+    }
+    let mut dot = 0.0f64;
+    let mut b_norm_sq = 0.0f64;
+    for (&x, chunk) in a.iter().zip(blob.chunks_exact(4)) {
+        let y = f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]) as f64;
+        dot += (x as f64) * y;
+        b_norm_sq += y * y;
+    }
+    let denom = a_norm * b_norm_sq.sqrt();
+    if denom <= 1e-12 {
+        None
+    } else {
+        Some((dot / denom).clamp(-1.0, 1.0))
+    }
 }
 
 pub async fn embed_text_with_provider(
@@ -387,18 +384,33 @@ pub fn get_vector_status(db: &Database) -> AppResult<VectorIndexStatusDto> {
 
 pub async fn rebuild_all_embeddings(db: &Database) -> AppResult<VectorIndexStatusDto> {
     let provider = resolve_active_provider_for_runtime(db)?;
-    let vault = vault_service::load_vault_state(db)?;
-    let total = vault.dreams.len();
+    let rows: Vec<(String, String, String, Option<String>)> = db.with_read_conn(|conn| {
+        let mut stmt = conn.prepare_cached(
+            "SELECT d.id, d.title, d.raw_content, v.content_hash
+             FROM dreams d
+             LEFT JOIN dream_vectors v ON v.dream_id = d.id
+             ORDER BY d.era_order DESC, d.created_at DESC",
+        )?;
+        let collected = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(collected)
+    })?;
+    let total = rows.len();
     let mut used_model = String::new();
 
-    for d in &vault.dreams {
-        let text = format!("{}\n{}", d.title, d.raw_content);
+    for (dream_id, title, raw_content, existing_hash) in rows {
+        let text = format!("{title}\n{raw_content}");
         if text.trim().is_empty() {
+            continue;
+        }
+        let text_hash = vault_service::sha256_hex(text.as_bytes());
+        if existing_hash.as_deref() == Some(text_hash.as_str()) {
             continue;
         }
         let (model_name, floats) = embed_text_with_provider(&provider, &text).await?;
         used_model = model_name.clone();
-        store_dream_vector(db, &d.id, &model_name, &floats, &text)?;
+        store_dream_vector(db, &dream_id, &model_name, &floats, &text)?;
     }
 
     let mut status = get_vector_status(db)?;
@@ -415,30 +427,91 @@ pub fn search_semantic_dream_ids_by_vec(
     exclude_dream_id: Option<&str>,
     limit: usize,
 ) -> AppResult<Vec<(String, f64)>> {
-    let rows: Vec<(String, Vec<u8>)> = db.with_read_conn(|conn| {
-        let mut stmt = conn.prepare_cached("SELECT dream_id, vector_blob FROM dream_vectors")?;
-        let collected = stmt
-            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?)))?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok(collected)
-    })?;
+    if query_vec.is_empty() || limit == 0 {
+        return Ok(Vec::new());
+    }
 
-    let mut scored: Vec<(String, f64)> = rows
-        .into_iter()
-        .filter(|(id, _)| exclude_dream_id.map_or(true, |ex| ex != id))
-        .filter_map(|(id, blob)| {
-            let vec = le_bytes_to_floats(&blob);
-            if vec.len() != query_vec.len() {
-                return None;
+    if db.sqlite_vec_enabled() && query_vec.len() == 768 {
+        let query_bytes = floats_to_le_bytes(query_vec);
+        let k_val = (limit + usize::from(exclude_dream_id.is_some()) + 4).clamp(1, 200) as i64;
+        let vec_hits: Option<Vec<(String, f64)>> = db
+            .with_read_conn(|conn| {
+                let has_vec: bool = conn
+                    .query_row("SELECT EXISTS(SELECT 1 FROM dream_embeddings LIMIT 1)", [], |r| {
+                        r.get::<_, i64>(0)
+                    })
+                    .unwrap_or(0)
+                    != 0;
+                if !has_vec {
+                    return Ok(None);
+                }
+                let Ok(mut stmt) = conn.prepare_cached(
+                    "SELECT dream_id, distance
+                     FROM dream_embeddings
+                     WHERE embedding MATCH ?1 AND k = ?2
+                     ORDER BY distance ASC",
+                ) else {
+                    return Ok(None);
+                };
+                let Ok(rows) = stmt.query_map(params![query_bytes, k_val], |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, f64>(1)?))
+                }) else {
+                    return Ok(None);
+                };
+                let mut out = Vec::with_capacity(limit);
+                for (id, dist) in rows.flatten() {
+                    if exclude_dream_id == Some(id.as_str()) {
+                        continue;
+                    }
+                    let sim = (1.0 - dist).clamp(-1.0, 1.0);
+                    if sim > 0.25 {
+                        out.push((id, sim));
+                        if out.len() >= limit {
+                            break;
+                        }
+                    }
+                }
+                Ok(Some(out))
+            })
+            .unwrap_or(None);
+
+        if let Some(hits) = vec_hits {
+            return Ok(hits);
+        }
+    }
+
+    let q_norm = query_vec
+        .iter()
+        .map(|&v| (v as f64) * (v as f64))
+        .sum::<f64>()
+        .sqrt();
+    if q_norm <= 1e-12 {
+        return Ok(Vec::new());
+    }
+
+    let mut scored: Vec<(String, f64)> = db.with_read_conn(|conn| {
+        let mut stmt =
+            conn.prepare_cached("SELECT dream_id, vector_blob FROM dream_vectors WHERE dim = ?1")?;
+        let mut rows = stmt.query(params![query_vec.len() as i64])?;
+        let mut out: Vec<(String, f64)> = Vec::new();
+        while let Some(row) = rows.next()? {
+            let Ok(id_ref) = row.get_ref(0)?.as_str() else {
+                continue;
+            };
+            if exclude_dream_id == Some(id_ref) {
+                continue;
             }
-            let sim = cosine_similarity(query_vec, &vec);
-            if sim > 0.25 {
-                Some((id, sim))
-            } else {
-                None
+            let Ok(blob) = row.get_ref(1)?.as_blob() else {
+                continue;
+            };
+            if let Some(sim) = cosine_similarity_with_le_bytes(query_vec, q_norm, blob) {
+                if sim > 0.25 {
+                    out.push((id_ref.to_string(), sim));
+                }
             }
-        })
-        .collect();
+        }
+        Ok(out)
+    })?;
 
     scored.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
     scored.truncate(limit);
@@ -464,7 +537,7 @@ pub fn find_similar_dreams_hybrid(
     dream_id: &str,
     limit: usize,
 ) -> AppResult<Vec<SimilarDreamDto>> {
-    let (target_type_opt, target_vec, shared_by_dream, cand_types) = db.with_read_conn(|conn| {
+    let (target_type_opt, target_vec, shared_by_dream) = db.with_read_conn(|conn| {
         let target_type_opt: Option<String> = conn
             .query_row(
                 "SELECT dream_type FROM dreams WHERE id = ?1",
@@ -472,9 +545,9 @@ pub fn find_similar_dreams_hybrid(
                 |r| r.get(0),
             )
             .optional()?;
-        let Some(ref target_type) = target_type_opt else {
-            return Ok((None, None, HashMap::new(), HashMap::new()));
-        };
+        if target_type_opt.is_none() {
+            return Ok((None, None, HashMap::new()));
+        }
 
         let target_vec: Option<Vec<f32>> = conn
             .query_row(
@@ -508,21 +581,7 @@ pub fn find_similar_dreams_hybrid(
             }
         }
 
-        let mut cand_types: HashMap<String, String> = HashMap::new();
-        {
-            let mut stmt = conn.prepare_cached(
-                "SELECT id, dream_type FROM dreams WHERE id != ?1",
-            )?;
-            let rows = stmt.query_map(params![dream_id], |r| {
-                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-            })?;
-            for (cid, dtype) in rows.flatten() {
-                cand_types.insert(cid, dtype);
-            }
-        }
-
-        let _ = target_type;
-        Ok((target_type_opt, target_vec, shared_by_dream, cand_types))
+        Ok((target_type_opt, target_vec, shared_by_dream))
     })?;
 
     let Some(target_type) = target_type_opt else {
@@ -537,21 +596,40 @@ pub fn find_similar_dreams_hybrid(
         HashMap::new()
     };
 
-    let mut cand_ids: HashSet<&String> = HashSet::new();
+    let mut unique_cands: HashSet<&String> = HashSet::new();
     for id in shared_by_dream.keys() {
-        cand_ids.insert(id);
+        unique_cands.insert(id);
     }
     for id in vec_scores.keys() {
-        if cand_types.contains_key(id) {
-            cand_ids.insert(id);
-        }
+        unique_cands.insert(id);
+    }
+    if unique_cands.is_empty() {
+        return Ok(Vec::new());
     }
 
+    let cand_id_vec: Vec<&str> = unique_cands.iter().map(|s| s.as_str()).collect();
+    let cand_types: HashMap<String, String> = db.with_read_conn(|conn| {
+        let mut map = HashMap::with_capacity(cand_id_vec.len());
+        for chunk in cand_id_vec.chunks(450) {
+            let placeholders = std::iter::repeat_n("?", chunk.len())
+                .collect::<Vec<_>>()
+                .join(", ");
+            let sql = format!("SELECT id, dream_type FROM dreams WHERE id IN ({placeholders})");
+            let mut stmt = conn.prepare(&sql)?;
+            let rows = stmt.query_map(rusqlite::params_from_iter(chunk.iter()), |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })?;
+            for (cid, dtype) in rows.flatten() {
+                map.insert(cid, dtype);
+            }
+        }
+        Ok(map)
+    })?;
+
     let mut results: Vec<SimilarDreamDto> = Vec::new();
-    for cid in cand_ids {
+    for (cid, cand_type) in &cand_types {
         let shared_names = shared_by_dream.get(cid).cloned().unwrap_or_default();
-        let cand_type = cand_types.get(cid).map(|s| s.as_str()).unwrap_or("");
-        let same_type = if cand_type == target_type { 12.0 } else { 0.0 };
+        let same_type = if cand_type == &target_type { 12.0 } else { 0.0 };
         let overlap_score = (shared_names.len() as f64) * 26.0 + same_type;
         let sem_sim = vec_scores.get(cid).copied().unwrap_or(0.0);
         let sem_pct = sem_sim * 100.0;

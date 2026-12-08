@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { bridge, isTauriRuntime } from '../services/bridge';
 import {
   AtlasNodePosDto,
@@ -122,9 +122,23 @@ export const AtlasView: React.FC<AtlasViewProps> = ({
     [dreams]
   );
 
+  // 仅当节点集合增删时重拉数据库坐标，编辑正文/标签等非结构变更不重复请求布局
+  const layoutSignature = useMemo(() => {
+    const dIds = dreams.map(d => d.id).sort().join(',');
+    const eIds = entities.map(e => e.id).sort().join(',');
+    return `${dIds}|${eIds}`;
+  }, [dreams, entities]);
+
+  const chronoDreamsRef = useRef(chronoDreams);
+  const entitiesRef = useRef(entities);
+  chronoDreamsRef.current = chronoDreams;
+  entitiesRef.current = entities;
+
   // 加载持久化坐标（Tauri 走 SQLite atlas_layout_cache，浏览器走确定性分布）
   useEffect(() => {
     let active = true;
+    const dSnap = chronoDreamsRef.current;
+    const eSnap = entitiesRef.current;
     if (isTauriRuntime()) {
       bridge.getAtlasLayout().then(res => {
         if (!active) return;
@@ -133,18 +147,22 @@ export const AtlasView: React.FC<AtlasViewProps> = ({
           res.data.forEach(p => {
             map[p.nodeKey] = p;
           });
-          setPositions(prev => buildFallbackPositions(chronoDreams, entities, { ...prev, ...map }));
+          setPositions(prev =>
+            buildFallbackPositions(chronoDreamsRef.current, entitiesRef.current, { ...prev, ...map })
+          );
         } else {
-          setPositions(prev => buildFallbackPositions(chronoDreams, entities, prev));
+          setPositions(prev =>
+            buildFallbackPositions(chronoDreamsRef.current, entitiesRef.current, prev)
+          );
         }
       });
     } else {
-      setPositions(prev => buildFallbackPositions(chronoDreams, entities, prev));
+      setPositions(prev => buildFallbackPositions(dSnap, eSnap, prev));
     }
     return () => {
       active = false;
     };
-  }, [chronoDreams, entities]);
+  }, [layoutSignature]);
 
   useEffect(() => {
     if (!playing) return;

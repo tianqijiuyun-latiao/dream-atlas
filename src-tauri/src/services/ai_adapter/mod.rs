@@ -167,4 +167,40 @@ mod tests {
         assert!(!is_embedding_model_id("deepseek-v4-flash"));
         assert!(!is_embedding_model_id("gpt-4o"));
     }
+
+    #[test]
+    fn sqlite_vec_768_knn_and_zero_alloc_fallback_match_top_k() {
+        let db = Database::open_in_memory().unwrap();
+        assert!(db.sqlite_vec_enabled(), "sqlite-vec should be active in test");
+
+        let mut v1 = vec![0.0_f32; 768];
+        v1[0] = 1.0;
+        let mut v2 = vec![0.0_f32; 768];
+        v2[0] = 0.94;
+        v2[1] = 0.34;
+        let mut v3 = vec![0.0_f32; 768];
+        v3[2] = 1.0;
+
+        store_dream_vector(&db, "d1", "bge-768", &v1, "text1").unwrap();
+        store_dream_vector(&db, "d2", "bge-768", &v2, "text2").unwrap();
+        store_dream_vector(&db, "d3", "bge-768", &v3, "text3").unwrap();
+
+        let vec_hits = search_semantic_dream_ids_by_vec(&db, &v1, Some("d1"), 5).unwrap();
+        assert_eq!(vec_hits.len(), 1);
+        assert_eq!(vec_hits[0].0, "d2");
+        assert!(vec_hits[0].1 > 0.90);
+
+        let hybrid_768 = find_similar_dreams_hybrid(&db, "d1", 5).unwrap();
+        assert!(!hybrid_768.is_empty());
+        assert_eq!(hybrid_768[0].dream_id, "d2");
+
+        // Zero-alloc fallback path (dim != 768)
+        store_dream_vector(&db, "d4", "mini-4", &[0.0, 0.0, 1.0, 0.0], "t4").unwrap();
+        store_dream_vector(&db, "d5", "mini-4", &[0.0, 0.0, 0.95, 0.25], "t5").unwrap();
+        let fallback_hits =
+            search_semantic_dream_ids_by_vec(&db, &[0.0, 0.0, 1.0, 0.0], Some("d4"), 3).unwrap();
+        assert_eq!(fallback_hits.len(), 1);
+        assert_eq!(fallback_hits[0].0, "d5");
+        assert!(fallback_hits[0].1 > 0.95);
+    }
 }

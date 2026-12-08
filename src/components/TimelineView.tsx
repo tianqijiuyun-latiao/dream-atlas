@@ -1,6 +1,7 @@
-import React, { Suspense, useEffect, useMemo, useState } from 'react';
+import React, { Suspense, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { getDreamAura } from '../core/aura';
 import { getActiveSensoryKeys } from '../core/importParser';
+import { useVirtualWindow } from '../hooks/useVirtualWindow';
 import {
   DREAM_TYPES,
   DateType,
@@ -18,6 +19,275 @@ import { RichText } from './RichText';
 
 const CalendarBoard = React.lazy(() =>
   import('./timeline/CalendarBoard').then(m => ({ default: m.CalendarBoard }))
+);
+
+function cardExcerpt(raw: string): string {
+  return raw.length > 260 ? `${raw.slice(0, 260)}…` : raw;
+}
+
+interface CardProps {
+  dream: DreamRecordDto;
+  entityMap: Map<string, EntityDto>;
+  seriesName?: string;
+  isDeleting: boolean;
+  onOpenDream: (dreamId: string) => void;
+  onRequestDelete: (dreamId: string) => void;
+  onCancelDelete: () => void;
+  onConfirmDelete: (dreamId: string) => void;
+  onOpenStoryBible?: (seriesId: string) => void;
+}
+
+const GalleryCardItem = React.memo<CardProps>(
+  ({
+    dream: d,
+    entityMap,
+    seriesName,
+    isDeleting,
+    onOpenDream,
+    onRequestDelete,
+    onCancelDelete,
+    onConfirmDelete,
+    onOpenStoryBible
+  }) => {
+    const aura = getDreamAura(d);
+    const dt = DREAM_TYPES[d.dreamType];
+    const titleObj = getDreamDisplayTitle(d);
+    const sKeys = getActiveSensoryKeys(d.sensoryIntensities);
+
+    return (
+      <div
+        className={`gallery-card ${d.status === 'draft' ? 'is-draft' : ''} ${isDeleting ? 'is-deleting' : ''}`}
+        onClick={() => onOpenDream(d.id)}
+      >
+        <div className="aura-banner" style={{ background: aura.gradient }}>
+          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+            <span className="aura-badge">
+              {d.dateType === 'exact' ? d.dreamDate : `🕰️ ${d.fuzzyEra || '模糊时间'}`}
+            </span>
+            <span className="aura-badge">{dt.label}</span>
+          </div>
+          <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 4 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+              <span className="aura-badge">清醒 {d.lucidityScore}/5</span>
+              <button
+                type="button"
+                className="dream-card-del-btn on-banner"
+                title="删除这条梦境"
+                aria-label="删除梦境"
+                onClick={e => {
+                  e.stopPropagation();
+                  onRequestDelete(d.id);
+                }}
+              >
+                🗑
+              </button>
+            </div>
+            {d.status === 'draft' && (
+              <span className="aura-badge" style={{ background: 'rgba(245,185,113,0.32)', borderColor: '#f5b971' }}>
+                待整理草稿
+              </span>
+            )}
+          </div>
+          {isDeleting && (
+            <div className="gallery-delete-overlay" onClick={e => e.stopPropagation()}>
+              <span className="gallery-delete-prompt">🗑 删除这条梦境？</span>
+              <div className="gallery-delete-actions">
+                <button
+                  type="button"
+                  className="dream-del-cancel-btn"
+                  onClick={e => {
+                    e.stopPropagation();
+                    onCancelDelete();
+                  }}
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  className="dream-del-confirm-btn"
+                  onClick={e => {
+                    e.stopPropagation();
+                    onConfirmDelete(d.id);
+                  }}
+                >
+                  确认删除
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+        <div className="gallery-body">
+          <h3 className={`card-title ${titleObj.untitled ? 'untitled' : ''}`}>{titleObj.text}</h3>
+          <p className="card-excerpt">
+            <RichText text={cardExcerpt(d.rawContent)} preserveLines={false} />
+          </p>
+          <div className="tag-group">
+            {sKeys.map(sk => {
+              const sm = getSensoryMeta(sk);
+              return (
+                <span key={sk} className="mini-tag">
+                  {sm.icon} {sm.label} {d.sensoryIntensities[sk] ?? 3}/5
+                </span>
+              );
+            })}
+          </div>
+          <div className="card-bottom">
+            <div className="tag-group">
+              {d.confirmedEntityIds.slice(0, 3).map(eid => {
+                const ent = entityMap.get(eid);
+                if (!ent) return null;
+                return (
+                  <span key={eid} className="mini-tag entity">
+                    {ent.entityType === 'person' ? '@' : ''}
+                    {ent.name}
+                  </span>
+                );
+              })}
+              {d.seriesId && seriesName && (
+                <button
+                  type="button"
+                  className="series-tag"
+                  style={{ cursor: onOpenStoryBible ? 'pointer' : undefined, border: 'none' }}
+                  title="打开连续梦设定圣经 & EPUB 导出"
+                  onClick={e => {
+                    if (!onOpenStoryBible || !d.seriesId) return;
+                    e.stopPropagation();
+                    onOpenStoryBible(d.seriesId);
+                  }}
+                >
+                  🎬 {seriesName}
+                </button>
+              )}
+            </div>
+            {d.isPublic && (
+              <span className="mini-tag" style={{ background: 'var(--accent-teal-soft)', color: 'var(--accent-teal)' }}>
+                🌐 已发布
+              </span>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  }
+);
+
+const TimelineCardItem = React.memo<CardProps>(
+  ({
+    dream: d,
+    entityMap,
+    seriesName,
+    isDeleting,
+    onOpenDream,
+    onRequestDelete,
+    onCancelDelete,
+    onConfirmDelete
+  }) => {
+    const dt = DREAM_TYPES[d.dreamType];
+    const titleObj = getDreamDisplayTitle(d);
+    const sKeys = getActiveSensoryKeys(d.sensoryIntensities);
+
+    return (
+      <div
+        className={`dream-card ${d.status === 'draft' ? 'is-draft' : ''} ${isDeleting ? 'is-deleting' : ''}`}
+        onClick={() => onOpenDream(d.id)}
+      >
+        <div className="card-top">
+          <div className="card-meta-left">
+            {d.dateType === 'exact' ? (
+              <span className="date-badge">{d.dreamDate}</span>
+            ) : (
+              <span className="date-badge fuzzy">🕰️ {d.fuzzyEra || '模糊时间'}</span>
+            )}
+            <span className={`type-pill ${dt.cls}`}>{dt.label}</span>
+            {d.status === 'draft' && <span className="draft-badge">待整理草稿</span>}
+            {d.sourceLabel && d.sourceLabel !== '桌面端记录' && (
+              <span className="source-badge">{d.sourceLabel}</span>
+            )}
+            {d.isPublic && (
+              <span className="mini-tag" style={{ background: 'var(--accent-teal-soft)', color: 'var(--accent-teal)' }}>
+                🌐 已脱敏发布
+              </span>
+            )}
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <span className="lucidity-dots">
+              {[1, 2, 3, 4, 5].map(i => (
+                <span key={i} className={`l-dot ${i <= d.lucidityScore ? 'on' : ''}`} />
+              ))}
+              <span style={{ marginLeft: 3 }}>{d.lucidityScore}/5</span>
+            </span>
+            {isDeleting ? (
+              <div className="dream-del-confirm-group" onClick={e => e.stopPropagation()}>
+                <button
+                  type="button"
+                  className="dream-del-cancel-btn inline"
+                  onClick={e => {
+                    e.stopPropagation();
+                    onCancelDelete();
+                  }}
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  className="dream-del-confirm-btn"
+                  onClick={e => {
+                    e.stopPropagation();
+                    onConfirmDelete(d.id);
+                  }}
+                >
+                  确认删除
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                className="dream-card-del-btn"
+                title="删除这条梦境"
+                aria-label="删除梦境"
+                onClick={e => {
+                  e.stopPropagation();
+                  onRequestDelete(d.id);
+                }}
+              >
+                🗑
+              </button>
+            )}
+          </div>
+        </div>
+        <h3 className={`card-title ${titleObj.untitled ? 'untitled' : ''}`} style={{ margin: '6px 0' }}>
+          {titleObj.text}
+        </h3>
+        <p className="card-excerpt">
+          <RichText text={cardExcerpt(d.rawContent)} preserveLines={false} />
+        </p>
+        <div className="card-bottom">
+          <div className="tag-group">
+            {sKeys.map(sk => {
+              const sm = getSensoryMeta(sk);
+              return (
+                <span key={sk} className="mini-tag">
+                  {sm.icon} {sm.label} {d.sensoryIntensities[sk] ?? 3}
+                </span>
+              );
+            })}
+            {d.confirmedEntityIds.map(eid => {
+              const ent = entityMap.get(eid);
+              if (!ent) return null;
+              return (
+                <span key={eid} className="mini-tag entity">
+                  {ent.entityType === 'person' ? '@' : ''}
+                  {ent.name}
+                </span>
+              );
+            })}
+            {seriesName && <span className="series-tag">🎬 {seriesName}</span>}
+          </div>
+          <span style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>{d.realityAnchor}</span>
+        </div>
+      </div>
+    );
+  }
 );
 
 interface TimelineViewProps {
@@ -67,6 +337,9 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
   const [minLucidity, setMinLucidity] = useState(0);
   const [onlyDrafts, setOnlyDrafts] = useState(false);
   const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null);
+  const deferredQuery = useDeferredValue(query);
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const listWrapRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (!pendingDeleteId) return;
@@ -86,37 +359,61 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
   }, [pendingDeleteId]);
 
   const draftCount = useMemo(() => dreams.filter(d => d.status === 'draft').length, [dreams]);
+  const series1Count = useMemo(() => dreams.filter(d => d.seriesId === 's1').length, [dreams]);
   const entityMap = useMemo(() => new Map(entities.map(e => [e.id, e])), [entities]);
   const seriesMap = useMemo(() => new Map(series.map(s => [s.id, s])), [series]);
 
+  const sortedDreams = useMemo(() => {
+    return [...dreams].sort((a, b) => {
+      if (a.dateType === 'exact' && b.dateType === 'exact') {
+        return (b.dreamDate ?? '').localeCompare(a.dreamDate ?? '');
+      }
+      if (a.dateType === 'exact') return -1;
+      if (b.dateType === 'exact') return 1;
+      return (b.eraOrder || 0) - (a.eraOrder || 0);
+    });
+  }, [dreams]);
+
+  const searchCorpus = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const d of sortedDreams) {
+      const entNames = d.confirmedEntityIds
+        .map(id => entityMap.get(id)?.name ?? '')
+        .filter(Boolean)
+        .join(' ');
+      map.set(
+        d.id,
+        `${d.title}\n${d.rawContent}\n${d.fuzzyEra}\n${d.emotionTags.join(' ')}\n${entNames}`.toLowerCase()
+      );
+    }
+    return map;
+  }, [sortedDreams, entityMap]);
+
   const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    return dreams
-      .filter(d => {
-        if (onlyDrafts && d.status !== 'draft') return false;
-        if (filterType !== 'all' && d.dreamType !== filterType) return false;
-        if (filterTimeType !== 'all' && d.dateType !== filterTimeType) return false;
-        if (minLucidity > 0 && d.lucidityScore < minLucidity) return false;
-        if (filterSensory.length > 0) {
-          const keys = getActiveSensoryKeys(d.sensoryIntensities);
-          if (!filterSensory.every(k => keys.includes(k))) return false;
-        }
-        if (q) {
-          const entNames = d.confirmedEntityIds.map(id => entityMap.get(id)?.name ?? '').join(' ');
-          const hay = `${d.title} ${d.rawContent} ${d.fuzzyEra} ${d.emotionTags.join(' ')} ${entNames}`.toLowerCase();
-          if (!hay.includes(q)) return false;
-        }
-        return true;
-      })
-      .sort((a, b) => {
-        if (a.dateType === 'exact' && b.dateType === 'exact') {
-          return (b.dreamDate ?? '').localeCompare(a.dreamDate ?? '');
-        }
-        if (a.dateType === 'exact') return -1;
-        if (b.dateType === 'exact') return 1;
-        return (b.eraOrder || 0) - (a.eraOrder || 0);
-      });
-  }, [dreams, onlyDrafts, filterType, filterTimeType, minLucidity, filterSensory, query, entityMap]);
+    const q = deferredQuery.trim().toLowerCase();
+    return sortedDreams.filter(d => {
+      if (onlyDrafts && d.status !== 'draft') return false;
+      if (filterType !== 'all' && d.dreamType !== filterType) return false;
+      if (filterTimeType !== 'all' && d.dateType !== filterTimeType) return false;
+      if (minLucidity > 0 && d.lucidityScore < minLucidity) return false;
+      if (filterSensory.length > 0) {
+        const keys = getActiveSensoryKeys(d.sensoryIntensities);
+        if (!filterSensory.every(k => keys.includes(k))) return false;
+      }
+      if (q) {
+        const hay = searchCorpus.get(d.id) ?? '';
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [sortedDreams, onlyDrafts, filterType, filterTimeType, minLucidity, filterSensory, deferredQuery, searchCorpus]);
+
+  const virtualWindow = useVirtualWindow({
+    scrollContainerRef,
+    contentRef: listWrapRef,
+    mode: viewMode === 'list' ? 'list' : 'gallery',
+    itemCount: viewMode === 'calendar' ? 0 : filtered.length
+  });
 
   const featured = dreams[0];
   const hasFilters = Boolean(
@@ -136,242 +433,56 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
     setOnlyDrafts(false);
   };
 
-  const renderDeleteIconButton = (dreamId: string, onBanner = false) => (
-    <button
-      type="button"
-      className={`dream-card-del-btn ${onBanner ? 'on-banner' : ''}`}
-      title="删除这条梦境"
-      aria-label="删除梦境"
-      onClick={e => {
-        e.stopPropagation();
-        setPendingDeleteId(dreamId);
-      }}
-    >
-      🗑
-    </button>
+  const handleRequestDelete = useCallback((dreamId: string) => {
+    setPendingDeleteId(dreamId);
+  }, []);
+
+  const handleCancelDelete = useCallback(() => {
+    setPendingDeleteId(null);
+  }, []);
+
+  const handleConfirmDelete = useCallback(
+    (dreamId: string) => {
+      setPendingDeleteId(null);
+      onDeleteDream(dreamId);
+    },
+    [onDeleteDream]
   );
 
-  const renderGalleryCard = (d: DreamRecordDto) => {
-    const aura = getDreamAura(d);
-    const dt = DREAM_TYPES[d.dreamType];
-    const titleObj = getDreamDisplayTitle(d);
-    const ser = d.seriesId ? seriesMap.get(d.seriesId) : undefined;
-    const sKeys = getActiveSensoryKeys(d.sensoryIntensities);
-    const isDeleting = pendingDeleteId === d.id;
-
-    return (
-      <div
+  const renderGalleryCard = useCallback(
+    (d: DreamRecordDto) => (
+      <GalleryCardItem
         key={d.id}
-        className={`gallery-card ${d.status === 'draft' ? 'is-draft' : ''} ${isDeleting ? 'is-deleting' : ''}`}
-        onClick={() => onOpenDream(d.id)}
-      >
-        <div className="aura-banner" style={{ background: aura.gradient }}>
-          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-            <span className="aura-badge">
-              {d.dateType === 'exact' ? d.dreamDate : `🕰️ ${d.fuzzyEra || '模糊时间'}`}
-            </span>
-            <span className="aura-badge">{dt.label}</span>
-          </div>
-          <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 4 }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-              <span className="aura-badge">清醒 {d.lucidityScore}/5</span>
-              {renderDeleteIconButton(d.id, true)}
-            </div>
-            {d.status === 'draft' && (
-              <span className="aura-badge" style={{ background: 'rgba(245,185,113,0.32)', borderColor: '#f5b971' }}>
-                待整理草稿
-              </span>
-            )}
-          </div>
-          {isDeleting && (
-            <div
-              className="gallery-delete-overlay"
-              onClick={e => e.stopPropagation()}
-            >
-              <span className="gallery-delete-prompt">🗑 删除这条梦境？</span>
-              <div className="gallery-delete-actions">
-                <button
-                  type="button"
-                  className="dream-del-cancel-btn"
-                  onClick={e => {
-                    e.stopPropagation();
-                    setPendingDeleteId(null);
-                  }}
-                >
-                  取消
-                </button>
-                <button
-                  type="button"
-                  className="dream-del-confirm-btn"
-                  onClick={e => {
-                    e.stopPropagation();
-                    setPendingDeleteId(null);
-                    onDeleteDream(d.id);
-                  }}
-                >
-                  确认删除
-                </button>
-              </div>
-            </div>
-          )}
-        </div>
-        <div className="gallery-body">
-          <h3 className={`card-title ${titleObj.untitled ? 'untitled' : ''}`}>{titleObj.text}</h3>
-          <p className="card-excerpt">
-            <RichText text={d.rawContent} preserveLines={false} />
-          </p>
-          <div className="tag-group">
-            {sKeys.map(sk => {
-              const sm = getSensoryMeta(sk);
-              return (
-                <span key={sk} className="mini-tag">
-                  {sm.icon} {sm.label} {d.sensoryIntensities[sk] ?? 3}/5
-                </span>
-              );
-            })}
-          </div>
-          <div className="card-bottom">
-            <div className="tag-group">
-              {d.confirmedEntityIds.slice(0, 3).map(eid => {
-                const ent = entityMap.get(eid);
-                if (!ent) return null;
-                return (
-                  <span key={eid} className="mini-tag entity">
-                    {ent.entityType === 'person' ? '@' : ''}
-                    {ent.name}
-                  </span>
-                );
-              })}
-              {ser && (
-                <button
-                  type="button"
-                  className="series-tag"
-                  style={{ cursor: onOpenStoryBible ? 'pointer' : undefined, border: 'none' }}
-                  title="打开连续梦设定圣经 & EPUB 导出"
-                  onClick={e => {
-                    if (!onOpenStoryBible) return;
-                    e.stopPropagation();
-                    onOpenStoryBible(ser.id);
-                  }}
-                >
-                  🎬 {ser.name}
-                </button>
-              )}
-            </div>
-            {d.isPublic && (
-              <span className="mini-tag" style={{ background: 'var(--accent-teal-soft)', color: 'var(--accent-teal)' }}>
-                🌐 已发布
-              </span>
-            )}
-          </div>
-        </div>
-      </div>
-    );
-  };
+        dream={d}
+        entityMap={entityMap}
+        seriesName={d.seriesId ? seriesMap.get(d.seriesId)?.name : undefined}
+        isDeleting={pendingDeleteId === d.id}
+        onOpenDream={onOpenDream}
+        onRequestDelete={handleRequestDelete}
+        onCancelDelete={handleCancelDelete}
+        onConfirmDelete={handleConfirmDelete}
+        onOpenStoryBible={onOpenStoryBible}
+      />
+    ),
+    [entityMap, seriesMap, pendingDeleteId, onOpenDream, handleRequestDelete, handleCancelDelete, handleConfirmDelete, onOpenStoryBible]
+  );
 
-  const renderTimelineCard = (d: DreamRecordDto) => {
-    const dt = DREAM_TYPES[d.dreamType];
-    const titleObj = getDreamDisplayTitle(d);
-    const ser = d.seriesId ? seriesMap.get(d.seriesId) : undefined;
-    const sKeys = getActiveSensoryKeys(d.sensoryIntensities);
-    const isDeleting = pendingDeleteId === d.id;
-
-    return (
-      <div
+  const renderTimelineCard = useCallback(
+    (d: DreamRecordDto) => (
+      <TimelineCardItem
         key={d.id}
-        className={`dream-card ${d.status === 'draft' ? 'is-draft' : ''} ${isDeleting ? 'is-deleting' : ''}`}
-        onClick={() => onOpenDream(d.id)}
-      >
-        <div className="card-top">
-          <div className="card-meta-left">
-            {d.dateType === 'exact' ? (
-              <span className="date-badge">{d.dreamDate}</span>
-            ) : (
-              <span className="date-badge fuzzy">🕰️ {d.fuzzyEra || '模糊时间'}</span>
-            )}
-            <span className={`type-pill ${dt.cls}`}>{dt.label}</span>
-            {d.status === 'draft' && <span className="draft-badge">待整理草稿</span>}
-            {d.sourceLabel && d.sourceLabel !== '桌面端记录' && (
-              <span className="source-badge">{d.sourceLabel}</span>
-            )}
-            {d.isPublic && (
-              <span className="mini-tag" style={{ background: 'var(--accent-teal-soft)', color: 'var(--accent-teal)' }}>
-                🌐 已脱敏发布
-              </span>
-            )}
-          </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <span className="lucidity-dots">
-              {[1, 2, 3, 4, 5].map(i => (
-                <span key={i} className={`l-dot ${i <= d.lucidityScore ? 'on' : ''}`} />
-              ))}
-              <span style={{ marginLeft: 3 }}>{d.lucidityScore}/5</span>
-            </span>
-            {isDeleting ? (
-              <div
-                className="dream-del-confirm-group"
-                onClick={e => e.stopPropagation()}
-              >
-                <button
-                  type="button"
-                  className="dream-del-cancel-btn inline"
-                  onClick={e => {
-                    e.stopPropagation();
-                    setPendingDeleteId(null);
-                  }}
-                >
-                  取消
-                </button>
-                <button
-                  type="button"
-                  className="dream-del-confirm-btn"
-                  onClick={e => {
-                    e.stopPropagation();
-                    setPendingDeleteId(null);
-                    onDeleteDream(d.id);
-                  }}
-                >
-                  确认删除
-                </button>
-              </div>
-            ) : (
-              renderDeleteIconButton(d.id, false)
-            )}
-          </div>
-        </div>
-        <h3 className={`card-title ${titleObj.untitled ? 'untitled' : ''}`} style={{ margin: '6px 0' }}>
-          {titleObj.text}
-        </h3>
-        <p className="card-excerpt">
-          <RichText text={d.rawContent} preserveLines={false} />
-        </p>
-        <div className="card-bottom">
-          <div className="tag-group">
-            {sKeys.map(sk => {
-              const sm = getSensoryMeta(sk);
-              return (
-                <span key={sk} className="mini-tag">
-                  {sm.icon} {sm.label} {d.sensoryIntensities[sk] ?? 3}
-                </span>
-              );
-            })}
-            {d.confirmedEntityIds.map(eid => {
-              const ent = entityMap.get(eid);
-              if (!ent) return null;
-              return (
-                <span key={eid} className="mini-tag entity">
-                  {ent.entityType === 'person' ? '@' : ''}
-                  {ent.name}
-                </span>
-              );
-            })}
-            {ser && <span className="series-tag">🎬 {ser.name}</span>}
-          </div>
-          <span style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>{d.realityAnchor}</span>
-        </div>
-      </div>
-    );
-  };
+        dream={d}
+        entityMap={entityMap}
+        seriesName={d.seriesId ? seriesMap.get(d.seriesId)?.name : undefined}
+        isDeleting={pendingDeleteId === d.id}
+        onOpenDream={onOpenDream}
+        onRequestDelete={handleRequestDelete}
+        onCancelDelete={handleCancelDelete}
+        onConfirmDelete={handleConfirmDelete}
+      />
+    ),
+    [entityMap, seriesMap, pendingDeleteId, onOpenDream, handleRequestDelete, handleCancelDelete, handleConfirmDelete]
+  );
 
   return (
     <>
@@ -403,7 +514,7 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
         </div>
       </div>
 
-      <div className="content-scroll">
+      <div ref={scrollContainerRef} className="content-scroll">
         {viewMode === 'calendar' ? (
           <Suspense fallback={<div className="panel-box" style={{ padding: 28, textAlign: 'center' }}>正在唤醒星轨日历…</div>}>
             <CalendarBoard
@@ -502,7 +613,7 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
                     </div>
                     <p className="hero-desc" style={{ marginBottom: 10 }}>
                       连续梦剧集《海底车站系列》已累积{' '}
-                      <b>{dreams.filter(d => d.seriesId === 's1').length}</b> 集，支持时间轴演化回放。
+                      <b>{series1Count}</b> 集，支持时间轴演化回放。
                     </p>
                   </div>
                   <div style={{ display: 'flex', gap: 8 }}>
@@ -595,9 +706,33 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
                 没有符合条件的梦境记录，试试放宽筛选条件或点击右上角「+ 记新梦」。
               </div>
             ) : viewMode === 'gallery' ? (
-              <div className="dream-gallery">{filtered.map(renderGalleryCard)}</div>
+              <div ref={listWrapRef}>
+                {virtualWindow.topSpacer > 0 && (
+                  <div style={{ height: virtualWindow.topSpacer }} aria-hidden="true" />
+                )}
+                <div className="dream-gallery">
+                  {filtered
+                    .slice(virtualWindow.startIndex, virtualWindow.endIndex)
+                    .map(renderGalleryCard)}
+                </div>
+                {virtualWindow.bottomSpacer > 0 && (
+                  <div style={{ height: virtualWindow.bottomSpacer }} aria-hidden="true" />
+                )}
+              </div>
             ) : (
-              <div className="timeline-rail">{filtered.map(renderTimelineCard)}</div>
+              <div ref={listWrapRef}>
+                {virtualWindow.topSpacer > 0 && (
+                  <div style={{ height: virtualWindow.topSpacer }} aria-hidden="true" />
+                )}
+                <div className="timeline-rail">
+                  {filtered
+                    .slice(virtualWindow.startIndex, virtualWindow.endIndex)
+                    .map(renderTimelineCard)}
+                </div>
+                {virtualWindow.bottomSpacer > 0 && (
+                  <div style={{ height: virtualWindow.bottomSpacer }} aria-hidden="true" />
+                )}
+              </div>
             )}
           </>
         )}

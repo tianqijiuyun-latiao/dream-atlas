@@ -796,21 +796,28 @@ pub fn upsert_dream(
         )?;
 
         // Sync acts
-        tx.execute("DELETE FROM dream_acts WHERE dream_id = ?1", params![dream.id])?;
-        for (idx, act) in dream.acts.iter().enumerate() {
-            let trans = match act.transition_type.as_str() {
-                "自然过渡" | "场景突跳" | "感官骤变" | "清醒觉醒" => act.transition_type.as_str(),
-                _ => "自然过渡",
-            };
-            let act_id = if act.id.trim().is_empty() {
-                format!("act_{}_{idx}", dream.id)
-            } else {
-                act.id.clone()
-            };
-            tx.execute(
+        {
+            let mut del_act = tx.prepare_cached("DELETE FROM dream_acts WHERE dream_id = ?1")?;
+            del_act.execute(params![dream.id])?;
+        }
+        if !dream.acts.is_empty() {
+            let mut ins_act = tx.prepare_cached(
                 "INSERT INTO dream_acts(id, dream_id, act_order, title, transition_type, content, created_at, updated_at)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-                params![
+            )?;
+            for (idx, act) in dream.acts.iter().enumerate() {
+                let trans = match act.transition_type.as_str() {
+                    "自然过渡" | "场景突跳" | "感官骤变" | "清醒觉醒" => {
+                        act.transition_type.as_str()
+                    }
+                    _ => "自然过渡",
+                };
+                let act_id = if act.id.trim().is_empty() {
+                    format!("act_{}_{idx}", dream.id)
+                } else {
+                    act.id.clone()
+                };
+                ins_act.execute(params![
                     act_id,
                     dream.id,
                     idx as i64,
@@ -819,14 +826,14 @@ pub fn upsert_dream(
                     act.content,
                     now,
                     now
-                ],
-            )?;
+                ])?;
+            }
         }
 
         // Sync confirmed links while preserving rejected tombstones
         let mut rejected_ids: HashSet<String> = HashSet::new();
         {
-            let mut r_stmt = tx.prepare(
+            let mut r_stmt = tx.prepare_cached(
                 "SELECT entity_id FROM dream_entity_links WHERE dream_id = ?1 AND status = 'rejected'",
             )?;
             let rows = r_stmt.query_map(params![dream.id], |r| r.get::<_, String>(0))?;
@@ -835,51 +842,90 @@ pub fn upsert_dream(
             }
         }
 
-        tx.execute(
-            "DELETE FROM dream_entity_links WHERE dream_id = ?1 AND status <> 'rejected'",
-            params![dream.id],
-        )?;
-        for eid in &dream.confirmed_entity_ids {
-            tx.execute(
+        {
+            let mut del_links = tx.prepare_cached(
+                "DELETE FROM dream_entity_links WHERE dream_id = ?1 AND status <> 'rejected'",
+            )?;
+            del_links.execute(params![dream.id])?;
+        }
+        if !dream.confirmed_entity_ids.is_empty() {
+            let mut ins_link = tx.prepare_cached(
                 "INSERT INTO dream_entity_links(dream_id, entity_id, role_context, source, status, link_origin, confidence, mention_count, created_at, updated_at)
                  VALUES (?1, ?2, '', 'manual', 'confirmed', 'inline', NULL, 1, ?3, ?4)
                  ON CONFLICT(dream_id, entity_id) DO UPDATE SET source = 'manual', status = 'confirmed', updated_at = excluded.updated_at",
-                params![dream.id, eid, now, now],
             )?;
+            for eid in &dream.confirmed_entity_ids {
+                ins_link.execute(params![dream.id, eid, now, now])?;
+            }
         }
 
-        for cand in &dream.ai_suggestions {
-            let ent = ensure_entity_in_tx(tx, &cand.entity_type, &cand.name, "AI 提取候选实体")?;
-            if dream.confirmed_entity_ids.contains(&ent.id) || rejected_ids.contains(&ent.id) {
-                continue;
+        if !dream.ai_suggestions.is_empty() {
+            let pending_rows: Vec<(String, f64)> = {
+                let mut vec = Vec::new();
+                for cand in &dream.ai_suggestions {
+                    let ent = ensure_entity_in_tx(
+                        tx,
+                        &cand.entity_type,
+                        &cand.name,
+                        "AI 提取候选实体",
+                    )?;
+                    if dream.confirmed_entity_ids.contains(&ent.id)
+                        || rejected_ids.contains(&ent.id)
+                    {
+                        continue;
+                    }
+                    vec.push((ent.id, cand.confidence));
+                }
+                vec
+            };
+            if !pending_rows.is_empty() {
+                let mut ins_sug = tx.prepare_cached(
+                    "INSERT OR IGNORE INTO dream_entity_links(dream_id, entity_id, role_context, source, status, link_origin, confidence, mention_count, created_at, updated_at)
+                     VALUES (?1, ?2, '', 'ai_suggested', 'pending', 'ai', ?3, 1, ?4, ?5)",
+                )?;
+                for (eid, conf) in pending_rows {
+                    ins_sug.execute(params![dream.id, eid, conf, now, now])?;
+                }
             }
-            tx.execute(
-                "INSERT OR IGNORE INTO dream_entity_links(dream_id, entity_id, role_context, source, status, link_origin, confidence, mention_count, created_at, updated_at)
-                 VALUES (?1, ?2, '', 'ai_suggested', 'pending', 'ai', ?3, 1, ?4, ?5)",
-                params![dream.id, ent.id, cand.confidence, now, now],
-            )?;
         }
 
         // Sync AI chat & novel chapters
-        tx.execute(
-            "DELETE FROM ai_artifacts WHERE dream_id = ?1 AND artifact_type IN ('qa_interpret', 'novel_chapter')",
-            params![dream.id],
-        )?;
+        {
+            let mut del_art = tx.prepare_cached(
+                "DELETE FROM ai_artifacts WHERE dream_id = ?1 AND artifact_type IN ('qa_interpret', 'novel_chapter')",
+            )?;
+            del_art.execute(params![dream.id])?;
+        }
         if !dream.ai_chat.is_empty() {
             let chat_json = serde_json::to_string(&dream.ai_chat)?;
-            tx.execute(
+            let mut ins_chat = tx.prepare_cached(
                 "INSERT INTO ai_artifacts(id, dream_id, series_id, artifact_type, perspective, title, content_or_path, model_name, ai_mode, created_at, updated_at)
                  VALUES (?1, ?2, NULL, 'qa_interpret', 'psychology', '追问解梦对话', ?3, 'local_or_cloud', 'offline', ?4, ?5)",
-                params![format!("art_{}_chat", dream.id), dream.id, chat_json, now, now],
             )?;
+            ins_chat.execute(params![
+                format!("art_{}_chat", dream.id),
+                dream.id,
+                chat_json,
+                now,
+                now
+            ])?;
         }
-        for ch in &dream.novel_chapters {
-            let ch_json = serde_json::json!({ "body": ch.body }).to_string();
-            tx.execute(
+        if !dream.novel_chapters.is_empty() {
+            let mut ins_ch = tx.prepare_cached(
                 "INSERT INTO ai_artifacts(id, dream_id, series_id, artifact_type, perspective, title, content_or_path, model_name, ai_mode, created_at, updated_at)
                  VALUES (?1, ?2, NULL, 'novel_chapter', NULL, ?3, ?4, 'story_branch', 'offline', ?5, ?6)",
-                params![ch.id, dream.id, ch.title, ch_json, ch.created_at, now],
             )?;
+            for ch in &dream.novel_chapters {
+                let ch_json = serde_json::json!({ "body": ch.body }).to_string();
+                ins_ch.execute(params![
+                    ch.id,
+                    dream.id,
+                    ch.title,
+                    ch_json,
+                    ch.created_at,
+                    now
+                ])?;
+            }
         }
 
         upsert_dream_search_tokens(

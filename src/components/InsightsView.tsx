@@ -38,13 +38,61 @@ export const InsightsView: React.FC<InsightsViewProps> = ({
   const [lucidWindowDays, setLucidWindowDays] = useState<number | null>(90);
   const [checkDoneAt, setCheckDoneAt] = useState<string | null>(null);
 
-  const total = dreams.length;
-  const avgLuc = total
-    ? (dreams.reduce((acc, d) => acc + d.lucidityScore, 0) / total).toFixed(1)
-    : '0';
-  const lucidCount = dreams.filter(d => d.dreamType === 'lucid' || d.lucidityScore >= 4).length;
-  const streak = computeStreakSummary(dreams, realityLogs, celebratedMilestones);
-  const sleepInsights = computeSleepDreamInsights(dreams, realityLogs);
+  const { total, avgLuc, lucidCount, avgSensory, sensoryStats } = useMemo(() => {
+    const totalCount = dreams.length;
+    let lucSum = 0;
+    let lucidCnt = 0;
+    const sensorySums = new Array<number>(SENSORY_LIST.length).fill(0);
+    const sensoryCounts = new Array<number>(SENSORY_LIST.length).fill(0);
+
+    for (const d of dreams) {
+      lucSum += d.lucidityScore;
+      if (d.dreamType === 'lucid' || d.lucidityScore >= 4) {
+        lucidCnt += 1;
+      }
+      for (let i = 0; i < SENSORY_LIST.length; i += 1) {
+        const lv = d.sensoryIntensities[SENSORY_LIST[i].key] ?? 0;
+        if (lv > 0) {
+          sensoryCounts[i] += 1;
+          sensorySums[i] += lv;
+        }
+      }
+    }
+
+    const avgSens: SensoryMap = {};
+    const stats = SENSORY_LIST.map((s, idx) => {
+      const cnt = sensoryCounts[idx];
+      const sum = sensorySums[idx];
+      const weighted = totalCount
+        ? Math.min(5, Math.max(1, Math.round((sum / totalCount) * 1.4)))
+        : 1;
+      avgSens[s.key] = cnt ? (weighted as 1 | 2 | 3 | 4 | 5) : undefined;
+      const pct = totalCount ? Math.round((cnt / totalCount) * 100) : 0;
+      return {
+        ...s,
+        cnt,
+        pct,
+        avgLv: cnt ? (sum / cnt).toFixed(1) : '0'
+      };
+    }).sort((a, b) => b.cnt - a.cnt);
+
+    return {
+      total: totalCount,
+      avgLuc: totalCount ? (lucSum / totalCount).toFixed(1) : '0',
+      lucidCount: lucidCnt,
+      avgSensory: avgSens,
+      sensoryStats: stats
+    };
+  }, [dreams]);
+
+  const streak = useMemo(
+    () => computeStreakSummary(dreams, realityLogs, celebratedMilestones),
+    [dreams, realityLogs, celebratedMilestones]
+  );
+  const sleepInsights = useMemo(
+    () => computeSleepDreamInsights(dreams, realityLogs),
+    [dreams, realityLogs]
+  );
   const rhythm30 = useMemo(
     () => computeDailyRhythmSeries(dreams, realityLogs, 30),
     [dreams, realityLogs]
@@ -70,28 +118,6 @@ export const InsightsView: React.FC<InsightsViewProps> = ({
       return `${x},${y.toFixed(1)}`;
     })
     .filter((s): s is string => Boolean(s));
-
-  const avgSensory: SensoryMap = {};
-  const sensoryStats = SENSORY_LIST.map(s => {
-    let sum = 0;
-    let cnt = 0;
-    dreams.forEach(d => {
-      const lv = d.sensoryIntensities[s.key] ?? 0;
-      if (lv > 0) {
-        cnt += 1;
-        sum += lv;
-      }
-    });
-    const weighted = total ? Math.min(5, Math.max(1, Math.round((sum / total) * 1.4))) : 1;
-    avgSensory[s.key] = cnt ? (weighted as 1 | 2 | 3 | 4 | 5) : undefined;
-    const pct = total ? Math.round((cnt / total) * 100) : 0;
-    return {
-      ...s,
-      cnt,
-      pct,
-      avgLv: cnt ? (sum / cnt).toFixed(1) : '0'
-    };
-  }).sort((a, b) => b.cnt - a.cnt);
 
   return (
     <>
